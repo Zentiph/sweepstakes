@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 from time import sleep
 
 from .agents import AGENTS, Agent
+from .ansi import supports_color
 from .experiments import play_game
 from .game import Game
 from .types import (
@@ -108,6 +109,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         + "Options skip their prompts; anything left out is asked for.",
     )
     parser.add_argument("--mode", choices=["play", "watch"])
+    parser.add_argument(
+        "--color",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="color the board with ANSI escapes "
+        + "(default: auto, if the terminal supports it)",
+    )
 
     board = parser.add_argument_group("board")
     board.add_argument("--width", type=at_least(1))
@@ -284,13 +292,28 @@ def ask_mode() -> str:
     return {"p": "play", "w": "watch", "q": "quit"}[choice]
 
 
-def print_view(game: Game) -> None:
+def use_color(choice: str) -> bool:
+    """Decide whether to color the board from the --color option.
+
+    Args:
+        choice (str): "always", "never", or "auto" to check the terminal.
+
+    Returns:
+        bool: True to color the board, False otherwise.
+    """
+    if choice == "auto":
+        return supports_color()
+    return choice == "always"
+
+
+def print_view(game: Game, *, color: bool = False) -> None:
     """Print the player's view of the game and the mine counter.
 
     Args:
         game (Game): The game to print.
+        color (bool, optional): Whether to color the board. Defaults to False.
     """
-    print(game)
+    print(game.format(color=color))
     print(f"Mines remaining: {game.mines_remaining}")
 
 
@@ -319,16 +342,17 @@ def apply_command(game: Game, line: str) -> str | None:
     return COMMAND_ERROR
 
 
-def play(game: Game) -> bool:
+def play(game: Game, *, color: bool = False) -> bool:
     """Read commands and apply them until the game ends.
 
     Args:
         game (Game): The game to play.
+        color (bool, optional): Whether to color the board. Defaults to False.
 
     Returns:
         bool: False if the player quit, True otherwise.
     """
-    print_view(game)
+    print_view(game, color=color)
     while not game.game_over:
         line = input("\n> ")
         command = line.strip().lower()
@@ -343,7 +367,7 @@ def play(game: Game) -> bool:
 
         error = apply_command(game, line)
         if error is None:
-            print_view(game)
+            print_view(game, color=color)
         else:
             print(error)
 
@@ -487,7 +511,9 @@ def pause(game: Game, delay: float | None) -> str:
     return command
 
 
-def watch(game: Game, args: argparse.Namespace) -> bool:
+def watch(
+    game: Game, args: argparse.Namespace, *, color: bool = False
+) -> bool:
     """Have an agent play a game, printing each of its steps.
 
     The viewer can abort the game partway through: with `a` or `q` when
@@ -496,6 +522,7 @@ def watch(game: Game, args: argparse.Namespace) -> bool:
     Args:
         game (Game): The game for the agent to play.
         args (argparse.Namespace): The command line options.
+        color (bool, optional): Whether to color the board. Defaults to False.
 
     Returns:
         bool: False if the viewer quit, True otherwise.
@@ -510,7 +537,7 @@ def watch(game: Game, args: argparse.Namespace) -> bool:
     def on_step(game: Game, action: Action | None) -> None:
         nonlocal viewer_stop
         print(f"\n{describe_action(game, action)}")
-        print_view(game)
+        print_view(game, color=color)
         if not game.game_over:
             viewer_stop = pause(game, delay)
 
@@ -530,6 +557,7 @@ def run(argv: Sequence[str] | None = None) -> None:
         Defaults to None, which reads `sys.argv`.
     """
     args = parse_args(argv)
+    color = use_color(args.color)
 
     try:
         while True:
@@ -539,10 +567,10 @@ def run(argv: Sequence[str] | None = None) -> None:
 
             game = ask_setup(args)
             if mode == "watch":
-                keep_going = watch(game, args)
+                keep_going = watch(game, args, color=color)
             else:
                 print(f"\n{HELP}\n")
-                keep_going = play(game)
+                keep_going = play(game, color=color)
             if not keep_going:
                 break
             print()

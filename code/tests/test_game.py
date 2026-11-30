@@ -1,8 +1,11 @@
 """Tests for the core functionality for Minesweeper games."""
 
+import re
+
 import numpy as np
 import pytest
 
+from sweepstakes.ansi import EXPLODED_STYLE, FLAG_STYLE, clue_style, stylize
 from sweepstakes.game import Board, Game, format_grid, get_neighbors
 from sweepstakes.types import (
     HIDDEN_CLUE,
@@ -697,3 +700,67 @@ def test_game_safe_cells(rules: Rules, seed: int):
 
     game.reveal(4, 4)
     assert game.safe_cells == Board(rules, seed, (4, 4)).safe_cells
+
+
+def strip_ansi(text: str) -> str:
+    return re.sub(r"\033\[[0-9;]*m", "", text)
+
+
+def test_format_grid_styles_text_but_not_padding():
+    assert format_grid([["1", "F1"]], [["31", ""]]).splitlines()[2] == (
+        "0 |  " + stylize("1", "31") + " F1"
+    )
+
+
+def test_game_format_defaults_to_plain():
+    game, _ = corridor()
+    game.flag(0, 8)
+
+    assert game.format() == str(game)
+    assert "\033" not in game.format()
+
+
+def test_game_format_color_keeps_layout():
+    game, _ = corridor()
+    game.flag(0, 8, flags=2)
+    game.reveal(0, 4)
+
+    colored = game.format(color=True)
+    assert colored != str(game)
+    assert strip_ansi(colored) == str(game)
+
+
+def test_game_format_color_styles_clues_and_flags():
+    game, _ = corridor()
+    game.flag(0, 8, flags=2)
+    game.reveal(0, 1)
+
+    row = game.format(color=True).splitlines()[2]
+    assert stylize("1", clue_style(1)) in row
+    assert stylize("F2", FLAG_STYLE) in row
+    # empty and hidden cells stay plain
+    assert " . " in row
+    assert " # " in row
+
+
+def test_game_format_color_highlights_exploded_mine_only():
+    rules = Rules(width=4, height=1, total_mines=2, max_mines_per_tile=1)
+    game = Game(rules, find_seed(rules, 0, {1, 3}), 0)
+    game.reveal(0, 0)
+    game.reveal(0, 1)
+
+    row = game.format(color=True).splitlines()[2]
+    assert stylize("X", EXPLODED_STYLE) in row
+    assert row.endswith(" *1")  # other mines stay plain
+
+
+def test_board_format_color_keeps_layout_and_leaves_mines_plain():
+    rules = Rules(width=9, height=9, total_mines=30, max_mines_per_tile=3)
+    board = Board(rules, 0, (4, 4))
+
+    colored = board.format(color=True)
+    assert board.format() == str(board)
+    assert strip_ansi(colored) == str(board)
+    assert "\033" not in "".join(
+        cell for cell in colored.split() if cell.startswith("*")
+    )

@@ -1,6 +1,4 @@
-"""
-Entrypoint for running sweepstakes.
-"""
+"""Entrypoint for running sweepstakes."""
 
 from sweepstakes import run_cli
 

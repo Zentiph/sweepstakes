@@ -5,6 +5,7 @@ from collections.abc import Generator
 
 import numpy as np
 
+from .ansi import EXPLODED_STYLE, FLAG_STYLE, clue_style, stylize
 from .types import (
     HIDDEN_CLUE,
     FlagResult,
@@ -48,11 +49,16 @@ def get_neighbors(
             yield (neighbor_row, neighbor_col)
 
 
-def format_grid(cells: list[list[str]]) -> str:
+def format_grid(
+    cells: list[list[str]], styles: list[list[str]] | None = None
+) -> str:
     """Lay out a grid of cell strings with row and column numbers.
 
     Args:
         cells (list[list[str]]): The grid of cells.
+        styles (list[list[str]] | None, optional): The ANSI SGR parameters for
+            each cell (see `ansi.stylize`), "" for none. Only the cell text is
+            styled, not its padding. Defaults to None, for no styles.
 
     Returns:
         str: The formatted grid.
@@ -72,9 +78,13 @@ def format_grid(cells: list[list[str]]) -> str:
     )
     lines = [header, "-" * len(header)]
     for row_i, row in enumerate(cells):
+        row_styles = styles[row_i] if styles is not None else [""] * len(row)
         lines.append(
             f"{row_i:>{label_width}} | "
-            + " ".join(f"{cell:>{cell_width}}" for cell in row)
+            + " ".join(
+                " " * (cell_width - len(cell)) + stylize(cell, style)
+                for cell, style in zip(row, row_styles)
+            )
         )
     return "\n".join(lines)
 
@@ -260,7 +270,16 @@ class Board:
         """
         return self.__safe_zone_radius
 
-    def __str__(self) -> str:
+    def format(self, *, color: bool = False) -> str:
+        """Format the board as a grid, showing every mine and clue.
+
+        Args:
+            color (bool, optional): Whether to color the clues with ANSI
+            escapes. Defaults to False.
+
+        Returns:
+            str: The formatted board.
+        """
         cells = [
             [
                 Board.__tile_to_str(clue=clue, mine_count=mine_count)
@@ -268,7 +287,19 @@ class Board:
             ]
             for clue_row, count_row in zip(self.clues, self.counts)
         ]
-        return format_grid(cells)
+        styles = None
+        if color:
+            styles = [
+                [
+                    clue_style(int(clue)) if mine_count == 0 else ""
+                    for clue, mine_count in zip(clue_row, count_row)
+                ]
+                for clue_row, count_row in zip(self.clues, self.counts)
+            ]
+        return format_grid(cells, styles)
+
+    def __str__(self) -> str:
+        return self.format()
 
     @staticmethod
     def __tile_to_str(*, clue: int, mine_count: int) -> str:
@@ -588,38 +619,56 @@ class Game:
 
     def __cell_to_str(
         self, row: int, col: int, clue: int, flags: int, show_mines: bool
-    ) -> str:
+    ) -> tuple[str, str]:
+        # returns the cell's text and ANSI style (see format_grid)
         if self.__board is None:
             # all unrevealed
-            return "#"
+            return "#", ""
         if show_mines and self.__board.counts[row, col] > 0:
             # show X on exploded mine
-            return (
-                "X"
-                if self.__exploded_cell == (row, col)
-                else f"*{self.__board.counts[row, col]}"
-            )
+            if self.__exploded_cell == (row, col):
+                return "X", EXPLODED_STYLE
+            return f"*{self.__board.counts[row, col]}", ""
         if clue != HIDDEN_CLUE:
-            return str(clue) if clue > 0 else "."
+            if clue == 0:
+                return ".", ""
+            return str(clue), clue_style(int(clue))
         if flags > 0:
-            return f"F{flags}"
+            return f"F{flags}", FLAG_STYLE
         # unrevealed
-        return "#"
+        return "#", ""
 
-    def __str__(self) -> str:
+    def format(self, *, color: bool = False) -> str:
+        """Format the player's view of the game as a grid.
+
+        Mines are shown once the game is lost.
+
+        Args:
+            color (bool, optional): Whether to color clues, flags, and the
+            exploded mine with ANSI escapes. Defaults to False.
+
+        Returns:
+            str: The formatted view.
+        """
         obs = self.observe()
         show_mines = (
             self.__status == GameStatus.LOST and self.__board is not None
         )
 
         cells = []
+        styles = []
         for row_i, (clue_row, flag_row) in enumerate(zip(obs.clues, obs.flags)):
             row_cells = []
+            row_styles = []
             for col_i, (clue, flag_count) in enumerate(zip(clue_row, flag_row)):
-                row_cells.append(
-                    self.__cell_to_str(
-                        row_i, col_i, clue, flag_count, show_mines
-                    )
+                text, style = self.__cell_to_str(
+                    row_i, col_i, clue, flag_count, show_mines
                 )
+                row_cells.append(text)
+                row_styles.append(style)
             cells.append(row_cells)
-        return format_grid(cells)
+            styles.append(row_styles)
+        return format_grid(cells, styles if color else None)
+
+    def __str__(self) -> str:
+        return self.format()

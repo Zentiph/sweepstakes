@@ -103,6 +103,8 @@ Any prompt can be skipped by passing its option, for every game in the session. 
 | `--agent NAME`, `--agent-seed N` | The agent and its seed (watch only) |
 | `--delay SECONDS` or `--step` | The pacing (watch only) |
 
+`--color {auto,always,never}` controls ANSI colors on the board. The default, `auto`, colors it only when the output is a terminal that supports it (and `NO_COLOR` is unset). Clues 1-8 use the classic Minesweeper colors (7 is purple, since black disappears on dark terminals); clues past 8 repeat those colors, bold for 9-16, bold and underlined for 17-24, and reversed from 25 on. Flags are light red, and the mine that blew up is highlighted red (blinking, where the terminal supports it).
+
 For example, to watch the random agent on a standard beginner board with no prompts until the game ends:
 
 ```bash

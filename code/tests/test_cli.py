@@ -20,6 +20,7 @@ from sweepstakes.cli import (
     parse_args,
     pause,
     run,
+    use_color,
 )
 from sweepstakes.game import Board, Game
 from sweepstakes.types import (
@@ -292,6 +293,42 @@ def test_run_play_win(
     assert "You won!" in out
     assert MINE_KEY not in out
     assert next(answers, None) is None
+
+
+def test_parse_args_color_defaults_to_auto():
+    assert parse_args([]).color == "auto"
+
+
+def test_use_color_choices(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("sweepstakes.cli.supports_color", lambda: True)
+
+    assert use_color("always")
+    assert not use_color("never")
+    assert use_color("auto")
+
+
+@pytest.mark.parametrize(
+    ("choice", "colored"), [("always", True), ("never", False)]
+)
+def test_run_color_option(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    choice: str,
+    colored: bool,
+):
+    feed(monkeypatch, "r 1 1", "n")
+    run(["--mode", "play", "--color", choice, *TINY_GAME])
+
+    assert ("\033[" in capsys.readouterr().out) == colored
+
+
+def test_run_color_auto_is_off_when_captured(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    feed(monkeypatch, "r 1 1", "n")
+    run(["--mode", "play", *TINY_GAME])
+
+    assert "\033[" not in capsys.readouterr().out
 
 
 def test_run_play_loss_shows_mines(
