@@ -2,11 +2,12 @@
 
 import numpy as np
 import pytest
+
 from sweepstakes.game import Board, Game, format_grid, get_neighbors
 from sweepstakes.types import (
+    HIDDEN_CLUE,
     FlagResult,
     GameStatus,
-    HIDDEN_CLUE,
     RevealResult,
     Rules,
 )
@@ -146,10 +147,7 @@ def test_get_neighbors_of_single_cell_board_is_empty():
 
 def test_format_grid():
     assert format_grid([["1", "."], ["#", "F1"]]) == (
-        "  |  0  1\n"  #
-        "---------\n"
-        "0 |  1  .\n"
-        "1 |  # F1"
+        "  |  0  1\n---------\n0 |  1  .\n1 |  # F1"
     )
 
 
@@ -275,14 +273,14 @@ def test_game_starts_unrevealed(rules: Rules, seed: int):
     game = Game(rules, seed)
     obs = game.observe()
 
-    assert game.status == GameStatus.IN_PROGRESS
+    assert game.status == GameStatus.NOT_STARTED
     assert not game.game_over
     assert game.initial_guess is None
     assert np.all(obs.clues == HIDDEN_CLUE)
     assert np.all(obs.flags == 0)
     assert obs.rules == rules
     assert obs.mines_remaining == rules.total_mines
-    assert obs.status == GameStatus.IN_PROGRESS
+    assert obs.status == GameStatus.NOT_STARTED
 
 
 def test_game_properties_echo_constructor_args(rules: Rules, seed: int):
@@ -298,6 +296,7 @@ def test_game_first_reveal_builds_board_around_it(rules: Rules, seed: int):
 
     assert game.reveal(2, 7) == RevealResult.SUCCESS
     assert game.initial_guess == (2, 7)
+    assert game.status == GameStatus.IN_PROGRESS
     assert game.observe().clues[2, 7] == 0
 
 
@@ -627,3 +626,74 @@ def test_game_str_shows_mines_after_loss():
     game.reveal(0, 1)
 
     assert str(game).splitlines()[2].split()[2:] == ["1", "X", "#", "*1"]
+
+
+def test_format_grid_widens_columns_for_wide_cells():
+    assert format_grid([["*10", "."], ["F12", "1"]]) == (
+        "  |   0   1\n-----------\n0 | *10   .\n1 | F12   1"
+    )
+
+
+def test_format_grid_widens_columns_for_wide_column_numbers():
+    header = format_grid([["."] * 101]).splitlines()[0]
+
+    assert header.endswith(" 99 100")
+
+
+def test_board_rejects_negative_seed(rules: Rules):
+    with pytest.raises(ValueError, match="Seed"):
+        Board(rules, -1, (4, 4))
+
+
+def test_game_rejects_negative_seed(rules: Rules):
+    with pytest.raises(ValueError, match="Seed"):
+        Game(rules, -1)
+
+
+def test_game_abort_before_first_reveal(rules: Rules, seed: int):
+    game = Game(rules, seed)
+    game.abort()
+
+    assert game.status == GameStatus.ABORTED
+    assert game.game_over
+    assert game.reveal(0, 0) == RevealResult.GAME_OVER
+    assert game.flag(0, 0) == FlagResult.BOARD_NOT_GENERATED
+    assert game.initial_guess is None
+
+
+def test_game_abort_mid_game():
+    game, _ = corridor()
+    game.abort()
+
+    assert game.status == GameStatus.ABORTED
+    assert game.observe().status == GameStatus.ABORTED
+    assert game.reveal(0, 0) == RevealResult.GAME_OVER
+    assert game.flag(0, 0) == FlagResult.GAME_OVER
+    # mines are only shown after a loss
+    assert "*" not in str(game)
+
+
+def test_game_abort_keeps_a_loss():
+    game, _ = corridor()
+    game.reveal(0, 4)
+    game.abort()
+
+    assert game.status == GameStatus.LOST
+
+
+def test_game_abort_keeps_a_win():
+    game, _ = corridor()
+    game.reveal(0, 0)
+    game.reveal(0, 5)
+    game.reveal(0, 6)
+    game.abort()
+
+    assert game.status == GameStatus.WON
+
+
+def test_game_safe_cells(rules: Rules, seed: int):
+    game = Game(rules, seed)
+    assert game.safe_cells is None
+
+    game.reveal(4, 4)
+    assert game.safe_cells == Board(rules, seed, (4, 4)).safe_cells

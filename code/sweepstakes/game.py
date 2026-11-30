@@ -1,17 +1,18 @@
 """Core functionality for the minesweeper game engine."""
 
+from collections import deque
+from collections.abc import Generator
+
 import numpy as np
 
 from .types import (
-    Rules,
-    GameStatus,
-    RevealResult,
-    FlagResult,
-    Observation,
     HIDDEN_CLUE,
+    FlagResult,
+    GameStatus,
+    Observation,
+    RevealResult,
+    Rules,
 )
-from typing import Generator
-from collections import deque
 
 __all__ = ["Board", "Game"]
 
@@ -59,17 +60,21 @@ def format_grid(cells: list[list[str]]) -> str:
     height = len(cells)
     width = len(cells[0])
     label_width = len(str(height - 1))  # widest row number
+    # widest of the column numbers and cells (e.g. *10), at least 2
+    cell_width = max(
+        2, len(str(width - 1)), *(len(cell) for row in cells for cell in row)
+    )
 
     header = (
         " " * label_width
         + " | "
-        + " ".join(f"{col:>2}" for col in range(width))
+        + " ".join(f"{col:>{cell_width}}" for col in range(width))
     )
     lines = [header, "-" * len(header)]
     for row_i, row in enumerate(cells):
         lines.append(
             f"{row_i:>{label_width}} | "
-            + " ".join(f"{cell:>2}" for cell in row)
+            + " ".join(f"{cell:>{cell_width}}" for cell in row)
         )
     return "\n".join(lines)
 
@@ -100,7 +105,13 @@ class Board:
             seed (int): The seed for the random number generator.
             safe_cell (tuple[int, int]): The initial safe cell (y, x).
             safe_zone_radius (int, optional): The radius of the initial safe zone. Defaults to 1.
+
+        Raises:
+            ValueError: If the seed or safe zone radius is negative, the safe
+            cell is off the board, or the mines don't fit outside the safe zone.
         """
+        if seed < 0:
+            raise ValueError("Seed must be non-negative")
         if (
             safe_cell[0] < 0
             or safe_cell[1] < 0
@@ -295,7 +306,13 @@ class Game:
             rules (Rules): The rules for the game.
             seed (int): The seed to generate the board with.
             safe_zone_radius (int, optional): The radius of the safe zone. Defaults to 1.
+
+        Raises:
+            ValueError: If the seed or safe zone radius is negative, or the
+            mines don't fit around a safe zone at every possible first reveal.
         """
+        if seed < 0:
+            raise ValueError("Seed must be non-negative")
         if safe_zone_radius < 0:
             raise ValueError("Safe zone radius must be non-negative")
 
@@ -328,7 +345,7 @@ class Game:
         self.__safe_cells = 0
         self.__exploded_cell: tuple[int, int] | None = None
 
-        self.__status = GameStatus.IN_PROGRESS
+        self.__status = GameStatus.NOT_STARTED
 
     def reveal(self, row: int, col: int) -> RevealResult:
         """Reveal a cell on the board.
@@ -370,6 +387,7 @@ class Game:
             )
             self.__board = board
             self.__safe_cells = board.safe_cells
+            self.__status = GameStatus.IN_PROGRESS
 
         if board.counts[row, col] > 0:
             self.__exploded_cell = (row, col)
@@ -460,6 +478,15 @@ class Game:
             status=self.__status,
         )
 
+    def abort(self) -> None:
+        """Abort the game.
+
+        Does nothing if the game is already won or lost.
+        """
+        # don't override a win or loss
+        if not self.game_over:
+            self.__status = GameStatus.ABORTED
+
     @property
     def rules(self) -> Rules:
         """Get the rules used to generate the board.
@@ -503,7 +530,11 @@ class Game:
         Returns:
             bool: True if the game is over, False otherwise.
         """
-        return self.__status in (GameStatus.WON, GameStatus.LOST)
+        return self.__status in {
+            GameStatus.WON,
+            GameStatus.LOST,
+            GameStatus.ABORTED,
+        }
 
     @property
     def initial_guess(self) -> tuple[int, int] | None:
@@ -515,6 +546,17 @@ class Game:
             tuple[int, int] | None: The initial guess for the first move.
         """
         return self.__board.safe_cell if self.__board is not None else None
+
+    @property
+    def safe_cells(self) -> int | None:
+        """Get the number of safe cells in the board.
+
+        Returns `None` if the board has not been generated yet.
+
+        Returns:
+            int | None: The number of safe cells.
+        """
+        return self.__board.safe_cells if self.__board else None
 
     @property
     def mines_remaining(self) -> int:
@@ -535,7 +577,7 @@ class Game:
                 if not self.__revealed[nr, nc] and not self.__flags[nr, nc]:
                     # reveal each neighbor
                     self.__revealed[nr, nc] = True
-                    # if the neighbor's clue is 0, reveal it's neighbors
+                    # if the neighbor's clue is 0, reveal its neighbors
                     if self.__board.clues[nr, nc] == 0:
                         queue.append((nr, nc))
 
