@@ -448,7 +448,7 @@ def test_run_watch_prompts_for_agent_and_pacing(
     run(["--mode", "watch", *BOARD, "--seed", "4", "--radius", "1"])
 
     out = capsys.readouterr().out
-    assert "Agents: random" in out
+    assert f"Agents: {', '.join(sorted(AGENTS))}" in out
     assert out.count(PARSE_ERROR) == 3
     assert out.count("[guess]") == 1
     assert "Result: aborted" in out

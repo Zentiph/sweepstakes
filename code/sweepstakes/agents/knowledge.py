@@ -18,6 +18,29 @@ Cell = tuple[int, int]
 """A (row, col) board position."""
 
 
+def neighbor_sums(grid: np.ndarray) -> np.ndarray:
+    """Sum each cell's 8 neighbors in an integer grid (off-board counts as 0).
+
+    Args:
+        grid (np.ndarray): The 2D grid to sum over.
+
+    Returns:
+        np.ndarray: The neighbor sums, the same shape as `grid`.
+    """
+    height, width = grid.shape
+    padded = np.pad(grid, 1)
+    total = np.zeros((height, width), dtype=int)
+    for row_offset in (0, 1, 2):
+        for col_offset in (0, 1, 2):
+            if row_offset == 1 and col_offset == 1:
+                continue  # skip the cell itself
+            total += padded[
+                row_offset : row_offset + height,
+                col_offset : col_offset + width,
+            ]
+    return total
+
+
 @dataclass(frozen=True, slots=True)
 class Constraint:
     """The mines in `cells` must add up to exactly `remaining`."""
@@ -127,71 +150,47 @@ class Knowledge:
                 determined, which means the agent's reasoning was wrong.
         """
         clues = self.observation.clues
+        revealed = clues != HIDDEN_CLUE
+
+        # whole-board counts first (vectorized), so the Python loop below only
+        # visits the frontier instead of every revealed clue.
+        # revealed cells are always determined as 0 (see update), so summing
+        # the positive determined values counts only hidden neighbors' mines
+        undetermined = ~revealed & (self.__determined == UNKNOWN)
+        n_undetermined = neighbor_sums(undetermined.astype(int))
+        known_mines = neighbor_sums(np.maximum(self.__determined, 0))
+        remaining = clues - known_mines
+
+        # every revealed clue is still checked, including fully resolved ones
+        capacity = n_undetermined * self.__rules.max_mines_per_tile
+        impossible = revealed & ((remaining < 0) | (remaining > capacity))
+        if impossible.any():
+            row, col = (int(v) for v in np.argwhere(impossible)[0])
+            raise ValueError(
+                f"Clue at {(row, col)} can't be satisfied: needs "
+                + f"{int(remaining[row, col])} more mines among "
+                + f"{int(n_undetermined[row, col])} cells"
+            )
 
         result = []
         seen = set()
 
-        for source in Knowledge.__cells_of(clues != HIDDEN_CLUE):
-            constraint = self.__constraint_at(source)
-            if constraint is None:
-                continue  # fully resolved, nothing to learn
-
-            key = (constraint.cells, constraint.remaining)
+        # clues with no undetermined neighbors are fully resolved: skipped
+        for source in Knowledge.__cells_of(revealed & (n_undetermined > 0)):
+            cells = tuple(
+                sorted(
+                    neighbor
+                    for neighbor in get_neighbors(source, clues)
+                    if undetermined[neighbor]
+                )
+            )
+            key = (cells, int(remaining[source]))
             if key in seen:
                 continue
             seen.add(key)
-            result.append(constraint)
+            result.append(Constraint(cells, key[1], source))
 
         return result
-
-    def __constraint_at(self, source: Cell) -> Constraint | None:
-        """Build the constraint from the revealed clue at `source`.
-
-        Returns:
-            Constraint | None: The constraint, or None if every hidden neighbor
-                is already determined.
-
-        Raises:
-            ValueError: If the clue can't be satisfied.
-        """
-        clues = self.observation.clues
-        undetermined, known_mines = self.__split_hidden_neighbors(source)
-
-        remaining = int(clues[source]) - known_mines
-        capacity = len(undetermined) * self.__rules.max_mines_per_tile
-        if not 0 <= remaining <= capacity:
-            raise ValueError(
-                f"Clue at {source} can't be satisfied: needs {remaining} "
-                + f"more mines among {len(undetermined)} cells"
-            )
-        if not undetermined:
-            return None
-
-        return Constraint(tuple(sorted(undetermined)), remaining, source)
-
-    def __split_hidden_neighbors(self, source: Cell) -> tuple[list[Cell], int]:
-        """Split the hidden neighbors of `source` by what is determined.
-
-        Revealed neighbors are skipped, since they are safe.
-
-        Returns:
-            tuple[list[Cell], int]: The undetermined hidden neighbors, and the
-                total mines in the determined ones.
-        """
-        clues = self.observation.clues
-        undetermined: list[Cell] = []
-        known_mines = 0
-
-        for neighbor in get_neighbors(source, clues):
-            if clues[neighbor] != HIDDEN_CLUE:
-                continue
-            value = int(self.__determined[neighbor])
-            if value == UNKNOWN:
-                undetermined.append(neighbor)
-            else:
-                known_mines += value
-
-        return undetermined, known_mines
 
     def update(self, obs: Observation) -> None:
         """Absorb a new observation.
