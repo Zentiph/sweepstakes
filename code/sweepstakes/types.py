@@ -33,8 +33,11 @@ class Rules:
     """
 
     width: int
+    """The number of columns."""
     height: int
+    """The number of rows."""
     total_mines: int
+    """The number of mines on the board, counting each stacked mine."""
     max_mines_per_tile: int
     """How many mines can stack on one tile. 1 for standard Minesweeper."""
 
@@ -60,10 +63,98 @@ class GameStatus(Enum):
     """The status of a Minesweeper game."""
 
     NOT_STARTED = auto()
+    """No cell has been revealed yet, so the board isn't generated."""
     IN_PROGRESS = auto()
+    """The board is generated and the game is still going."""
     WON = auto()
+    """Every safe cell was revealed."""
     LOST = auto()
+    """A mine was revealed."""
     ABORTED = auto()
+    """The game was stopped before it was won or lost."""
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    """Everything a player is allowed to know about a game."""
+
+    rules: Rules
+    """The rules of the game."""
+    clues: np.ndarray
+    """Read-only clue per cell, or HIDDEN_CLUE for unrevealed cells."""
+    flags: np.ndarray
+    """Read-only flag count per cell."""
+    mines_remaining: int
+    """Total mines minus flags placed. Negative when over-flagged."""
+    status: GameStatus
+    """The status of the game."""
+
+
+class ActionKind(Enum):
+    """A kind of action that can be taken in a game."""
+
+    REVEAL = auto()
+    """Reveal a cell."""
+    FLAG = auto()
+    """Set a cell's flag count."""
+
+
+@dataclass(frozen=True, slots=True)
+class Action:
+    """An action that can be taken in a game."""
+
+    kind: ActionKind
+    """What the action does."""
+    row: int
+    """The row of the cell to act on."""
+    col: int
+    """The column of the cell to act on."""
+    flags: int | None = None
+    """The number of flags placed if kind is FLAG. Otherwise None."""
+    is_guess: bool = False
+    """Whether the action is a guess (could not be determined through logic)."""
+
+
+class RevealResult(Enum):
+    """The result of revealing a cell."""
+
+    # valid action results
+    SUCCESS = auto()
+    """The cell was safe and the game goes on."""
+    WON = auto()
+    """The cell was safe, and it was the last safe cell."""
+    LOST = auto()
+    """The cell held a mine."""
+
+    # invalid action results
+    OFF_BOARD = auto()
+    """The cell is outside the board."""
+    ALREADY_REVEALED = auto()
+    """The cell was already revealed."""
+    FLAGGED = auto()
+    """The cell is flagged, so it can't be revealed."""
+    GAME_OVER = auto()
+    """The game is already over."""
+
+
+class FlagResult(Enum):
+    """The result of flagging a cell."""
+
+    # valid action results
+    SUCCESS = auto()
+    """The flags were placed."""
+
+    # invalid action results
+    INVALID_FLAG_COUNT = auto()
+    """The flag count is negative or above `max_mines_per_tile`."""
+    BOARD_NOT_GENERATED = auto()
+    """No cell has been revealed yet, so there is no board to flag."""
+    OFF_BOARD = auto()
+    """The cell is outside the board."""
+    ALREADY_REVEALED = auto()
+    """The cell was already revealed."""
+    GAME_OVER = auto()
+    """The game is already over."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +164,7 @@ class GameRecord:
     status: GameStatus
     """ABORTED if the agent hit an action limit or a viewer stopped it."""
     safe_cells_revealed: int
+    """How many safe cells were revealed, including the opening reveal."""
     total_safe_cells: int
     """-1 if the board was never generated."""
     reveals: int
@@ -84,67 +176,6 @@ class GameRecord:
     seed: int
     """The board seed."""
     agent_name: str
+    """The agent's name in the registry."""
     agent_seed: int
-
-
-class RevealResult(Enum):
-    """The result of revealing a cell."""
-
-    # valid action results
-    SUCCESS = auto()
-    WON = auto()
-    LOST = auto()
-
-    # invalid action results
-    OFF_BOARD = auto()
-    ALREADY_REVEALED = auto()
-    FLAGGED = auto()
-    GAME_OVER = auto()
-
-
-class FlagResult(Enum):
-    """The result of flagging a cell."""
-
-    # valid action results
-    SUCCESS = auto()
-
-    # invalid action results
-    INVALID_FLAG_COUNT = auto()
-    BOARD_NOT_GENERATED = auto()
-    OFF_BOARD = auto()
-    ALREADY_REVEALED = auto()
-    GAME_OVER = auto()
-
-
-@dataclass(frozen=True, slots=True)
-class Observation:
-    """Everything a player is allowed to know about a game."""
-
-    rules: Rules
-    clues: np.ndarray
-    """Read-only clue per cell, or HIDDEN_CLUE for unrevealed cells."""
-    flags: np.ndarray
-    """Read-only flag count per cell."""
-    mines_remaining: int
-    """Total mines minus flags placed. Negative when over-flagged."""
-    status: GameStatus
-
-
-class ActionKind(Enum):
-    """A kind of action that can be taken in a game."""
-
-    REVEAL = auto()
-    FLAG = auto()
-
-
-@dataclass(frozen=True, slots=True)
-class Action:
-    """An action that can be taken in a game."""
-
-    kind: ActionKind
-    row: int
-    col: int
-    flags: int | None = None
-    """The number of flags placed if kind is FLAG. Otherwise None."""
-    is_guess: bool = False
-    """Whether the action is a guess (could not be determined through logic)."""
+    """The seed the agent was reset with."""

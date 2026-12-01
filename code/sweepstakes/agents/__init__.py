@@ -11,16 +11,6 @@ from .rule_based import RuleBasedAgent
 
 __all__ = ["AGENTS", "Agent"]
 
-AGENTS: dict[str, type[Agent]] = {
-    RandomAgent.name: RandomAgent,
-    RuleBasedAgent.name: RuleBasedAgent,
-    CSPAgent.name: CSPAgent,
-}
-"""
-Every agent available to the CLI and experiments, by name. Register a new
-agent by adding its class here.
-"""
-
 
 class Agent(Protocol):
     """A Minesweeper agent.
@@ -49,3 +39,14 @@ class Agent(Protocol):
             seed (int): The non-negative seed for the agent's random choices.
         """
         ...
+
+
+AGENTS: dict[str, type[Agent]] = {
+    RandomAgent.name: RandomAgent,
+    RuleBasedAgent.name: RuleBasedAgent,
+    CSPAgent.name: CSPAgent,
+}
+"""
+Every agent available to the CLI and experiments, by name. Register a new
+agent by adding its class here.
+"""

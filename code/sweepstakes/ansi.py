@@ -12,7 +12,6 @@ __all__ = [
     "supports_color",
 ]
 
-# 256-color foregrounds for clues 1-8, after classic Minesweeper
 CLUE_COLORS = (
     33,  # 1 blue
     34,  # 2 green
@@ -23,10 +22,13 @@ CLUE_COLORS = (
     129,  # 7 purple (classic is black, which vanishes on dark terminals)
     244,  # 8 gray
 )
+"""256-color foregrounds for clues 1-8, after classic Minesweeper."""
 
-# extra styles for each repeat of the palette past 8
-# 9-16 bold, 17-24 bold + underline, 25+ reverse video
 LAP_STYLES = ("", "1", "1;4", "1;7")
+"""Extra SGR styles for each repeat of `CLUE_COLORS` past 8.
+
+1-8 plain, 9-16 bold, 17-24 bold + underline, 25+ reverse video.
+"""
 
 FLAG_STYLE = "1;38;5;203"
 """Bold light red, set apart from the red of a 3."""

@@ -23,7 +23,6 @@ Called with the game after each action is applied, or with None for the action
 after the opening reveal. May call `game.abort()` to stop the game early.
 """
 
-
 MAX_FAILS = 20
 """
 How many invalid actions an agent is allowed to make before force-ending a game.

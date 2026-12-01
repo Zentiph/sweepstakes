@@ -254,7 +254,7 @@ class Board:
         """
         cells = [
             [
-                Board.__tile_to_str(clue=clue, mine_count=mine_count)
+                _tile_to_str(clue=clue, mine_count=mine_count)
                 for clue, mine_count in zip(clue_row, count_row)
             ]
             for clue_row, count_row in zip(self.clues, self.counts)
@@ -272,14 +272,6 @@ class Board:
 
     def __str__(self) -> str:
         return self.format()
-
-    @staticmethod
-    def __tile_to_str(*, clue: int, mine_count: int) -> str:
-        if mine_count > 0:
-            return f"*{mine_count}"
-        if clue == 0:
-            return "."
-        return str(clue)
 
 
 class Game:
@@ -540,46 +532,6 @@ class Game:
         """The number of mines remaining in the board."""
         return self.__rules.total_mines - int(self.__flags.sum())
 
-    def __flood_fill(self, row: int, col: int) -> None:
-        assert self.__board is not None
-
-        queue = deque([(row, col)])
-        while len(queue) > 0:
-            r, c = queue.popleft()
-            for nr, nc in get_neighbors((r, c), self.__board.counts):
-                if not self.__revealed[nr, nc] and not self.__flags[nr, nc]:
-                    # reveal each neighbor
-                    self.__revealed[nr, nc] = True
-                    # if the neighbor's clue is 0, reveal its neighbors
-                    if self.__board.clues[nr, nc] == 0:
-                        queue.append((nr, nc))
-
-    def __win_check(self) -> bool:
-        if int(self.__revealed.sum()) == self.__safe_cells:
-            self.__status = GameStatus.WON
-        return self.__status == GameStatus.WON
-
-    def __cell_to_str(
-        self, row: int, col: int, clue: int, flags: int, show_mines: bool
-    ) -> tuple[str, str]:
-        # returns the cell's text and ANSI style (see format_grid)
-        if self.__board is None:
-            # all unrevealed
-            return "#", ""
-        if show_mines and self.__board.counts[row, col] > 0:
-            # show X on exploded mine
-            if self.__exploded_cell == (row, col):
-                return "X", EXPLODED_STYLE
-            return f"*{self.__board.counts[row, col]}", ""
-        if clue != HIDDEN_CLUE:
-            if clue == 0:
-                return ".", ""
-            return str(clue), clue_style(int(clue))
-        if flags > 0:
-            return f"F{flags}", FLAG_STYLE
-        # unrevealed
-        return "#", ""
-
     def format(self, *, color: bool = False) -> str:
         """Format the player's view of the game as a grid.
 
@@ -614,3 +566,56 @@ class Game:
 
     def __str__(self) -> str:
         return self.format()
+
+    def __flood_fill(self, row: int, col: int) -> None:
+        """Reveal outward from a 0 clue, through every connected 0 and its
+        neighbors, skipping flagged cells.
+        """
+        assert self.__board is not None
+
+        queue = deque([(row, col)])
+        while len(queue) > 0:
+            r, c = queue.popleft()
+            for nr, nc in get_neighbors((r, c), self.__board.counts):
+                if not self.__revealed[nr, nc] and not self.__flags[nr, nc]:
+                    # reveal each neighbor
+                    self.__revealed[nr, nc] = True
+                    # if the neighbor's clue is 0, reveal its neighbors
+                    if self.__board.clues[nr, nc] == 0:
+                        queue.append((nr, nc))
+
+    def __win_check(self) -> bool:
+        """Mark the game won if every safe cell is revealed, and say if won."""
+        if int(self.__revealed.sum()) == self.__safe_cells:
+            self.__status = GameStatus.WON
+        return self.__status == GameStatus.WON
+
+    def __cell_to_str(
+        self, row: int, col: int, clue: int, flags: int, show_mines: bool
+    ) -> tuple[str, str]:
+        """Get a cell's text and ANSI style (see `format_grid`)."""
+        if self.__board is None:
+            # all unrevealed
+            return "#", ""
+        if show_mines and self.__board.counts[row, col] > 0:
+            # show X on exploded mine
+            if self.__exploded_cell == (row, col):
+                return "X", EXPLODED_STYLE
+            return f"*{self.__board.counts[row, col]}", ""
+        if clue != HIDDEN_CLUE:
+            if clue == 0:
+                return ".", ""
+            return str(clue), clue_style(int(clue))
+        if flags > 0:
+            return f"F{flags}", FLAG_STYLE
+        # unrevealed
+        return "#", ""
+
+
+def _tile_to_str(*, clue: int, mine_count: int) -> str:
+    """Get a cell's text on the full board: its mines, or else its clue."""
+    if mine_count > 0:
+        return f"*{mine_count}"
+    if clue == 0:
+        return "."
+    return str(clue)

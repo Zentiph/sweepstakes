@@ -21,8 +21,13 @@ from .types import (
 __all__ = ["run"]
 
 PARSE_ERROR = "Invalid input. Please try again."
+"""Shown when a prompt's answer can't be used."""
+
 COMMAND_ERROR = "Commands: r row col | f row col [count] | h | a | q"
+"""Shown when a play mode command can't be parsed."""
+
 STEP_PROMPT = "[Enter] next step | a: abort | q: quit "
+"""The prompt between steps when watching with Enter."""
 
 HELP = """Commands:
 r row col: Reveal a cell
@@ -37,9 +42,12 @@ n  = clue: n mines in the neighboring cells
 .  = clue of 0
 #  = hidden cell
 Fn = cell with n flags"""
+"""The play mode commands and board key, shown at the start and on `h`."""
+
 MINE_KEY = """Mine key:
 X  = exploded mine
 *n = mine with n stacks"""
+"""The key for the mines shown after a loss."""
 
 REVEAL_ERRORS = {
     RevealResult.OFF_BOARD: "That cell is off the board.",
@@ -47,6 +55,8 @@ REVEAL_ERRORS = {
     RevealResult.FLAGGED: "That cell is flagged. Unflag it first.",
     RevealResult.GAME_OVER: "The game is over.",
 }
+"""The message for each invalid reveal result."""
+
 FLAG_ERRORS = {
     FlagResult.INVALID_FLAG_COUNT: "Invalid flag count for this board.",
     FlagResult.BOARD_NOT_GENERATED: "Reveal a cell before placing flags.",
@@ -54,40 +64,37 @@ FLAG_ERRORS = {
     FlagResult.ALREADY_REVEALED: "That cell is already revealed.",
     FlagResult.GAME_OVER: "The game is over.",
 }
+"""The message for each invalid flag result."""
 
 
-def at_least(minimum: int) -> Callable[[str], int]:
-    """Make an argparse type that parses an int of at least `minimum`.
-
-    Args:
-        minimum (int): The smallest allowed value.
-
-    Returns:
-        Callable[[str], int]: The argparse type.
-    """
-
-    def parse(text: str) -> int:
-        value = int(text)
-        if value < minimum:
-            raise argparse.ArgumentTypeError(f"must be at least {minimum}")
-        return value
-
-    return parse
-
-
-def non_negative_float(text: str) -> float:
-    """Parse a non-negative float for argparse.
+def run(argv: Sequence[str] | None = None) -> None:
+    """Run the CLI, setting up and playing or watching games until quit.
 
     Args:
-        text (str): The text to parse.
-
-    Returns:
-        float: The parsed float.
+        argv (Sequence[str] | None, optional): The command line arguments.
+        Defaults to None, which reads `sys.argv`.
     """
-    value = float(text)
-    if value < 0:
-        raise argparse.ArgumentTypeError("must be non-negative")
-    return value
+    args = parse_args(argv)
+    color = use_color(args.color)
+
+    try:
+        while True:
+            mode = args.mode or ask_mode()
+            if mode == "quit":
+                break
+
+            game = ask_setup(args)
+            if mode == "watch":
+                keep_going = watch(game, args, color=color)
+            else:
+                print(f"\n{HELP}\n")
+                keep_going = play(game, color=color)
+            if not keep_going:
+                break
+            print()
+    except (EOFError, KeyboardInterrupt):
+        # end of input or Ctrl-C during any prompt
+        print()
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -169,49 +176,84 @@ def check_presets(
         parser.error(str(e))
 
 
-def ask_until_int_and(
-    prompt: str, *, predicate: Callable[[int], bool] | None, error: str = ""
-) -> int:
-    """Block the current thread until the input from the prompt is a valid int.
+def at_least(minimum: int) -> Callable[[str], int]:
+    """Make an argparse type that parses an int of at least `minimum`.
 
     Args:
-        prompt (str): The prompt to ask.
-        predicate (Callable[[int], bool] | None): The predicate to check the input against.
-        error (str, optional): The error message to print on failure. Defaults to "".
+        minimum (int): The smallest allowed value.
 
     Returns:
-        int: The converted int.
+        Callable[[str], int]: The argparse type.
+    """
+
+    def parse(text: str) -> int:
+        """Parse the int, rejecting values below `minimum`."""
+        value = int(text)
+        if value < minimum:
+            raise argparse.ArgumentTypeError(f"must be at least {minimum}")
+        return value
+
+    return parse
+
+
+def non_negative_float(text: str) -> float:
+    """Parse a non-negative float for argparse.
+
+    Args:
+        text (str): The text to parse.
+
+    Returns:
+        float: The parsed float.
+    """
+    value = float(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be non-negative")
+    return value
+
+
+def use_color(choice: str) -> bool:
+    """Decide whether to color the board from the --color option.
+
+    Args:
+        choice (str): "always", "never", or "auto" to check the terminal.
+
+    Returns:
+        bool: True to color the board, False otherwise.
+    """
+    if choice == "auto":
+        return supports_color()
+    return choice == "always"
+
+
+def ask_mode() -> str:
+    """Ask whether to play, watch, or quit.
+
+    Returns:
+        str: "play", "watch", or "quit".
+    """
+    choice = ask_choice("Play or watch? [p/w, q to quit] ", ["p", "w", "q"])
+    return {"p": "play", "w": "watch", "q": "quit"}[choice]
+
+
+def ask_setup(args: argparse.Namespace) -> Game:
+    """Block the current thread until the rules and a valid game are created.
+
+    Args:
+        args (argparse.Namespace): The command line options.
+
+    Returns:
+        Game: The created game.
     """
     while True:
-        try:
-            value = int(input(prompt))
-            if not predicate:
-                return value
-            if predicate(value):
-                return value
-        except ValueError:
-            pass
+        rules = ask_rules(args)
+        print("\nSelected rules:", rules, end="\n\n")
 
-        if error:
-            print(error)
-
-
-def preset_or_ask(
-    preset: int | None, prompt: str, predicate: Callable[[int], bool]
-) -> int:
-    """Use a preset value, or ask for one if there is none.
-
-    Args:
-        preset (int | None): The preset value from the command line.
-        prompt (str): The prompt to ask.
-        predicate (Callable[[int], bool]): The predicate to check the input against.
-
-    Returns:
-        int: The preset or asked value.
-    """
-    if preset is not None:
-        return preset
-    return ask_until_int_and(prompt, predicate=predicate, error=PARSE_ERROR)
+        while True:
+            game = ask_game(rules, args)
+            if game is not None:
+                return game
+            if args.radius is not None:
+                break  # the preset radius doesn't fit, so change the rules
 
 
 def ask_rules(args: argparse.Namespace) -> Rules:
@@ -261,87 +303,6 @@ def ask_game(rules: Rules, args: argparse.Namespace) -> Game | None:
         return None
 
 
-def ask_setup(args: argparse.Namespace) -> Game:
-    """Block the current thread until the rules and a valid game are created.
-
-    Args:
-        args (argparse.Namespace): The command line options.
-
-    Returns:
-        Game: The created game.
-    """
-    while True:
-        rules = ask_rules(args)
-        print("\nSelected rules:", rules, end="\n\n")
-
-        while True:
-            game = ask_game(rules, args)
-            if game is not None:
-                return game
-            if args.radius is not None:
-                break  # the preset radius doesn't fit, so change the rules
-
-
-def ask_mode() -> str:
-    """Ask whether to play, watch, or quit.
-
-    Returns:
-        str: "play", "watch", or "quit".
-    """
-    choice = ask_choice("Play or watch? [p/w, q to quit] ", ["p", "w", "q"])
-    return {"p": "play", "w": "watch", "q": "quit"}[choice]
-
-
-def use_color(choice: str) -> bool:
-    """Decide whether to color the board from the --color option.
-
-    Args:
-        choice (str): "always", "never", or "auto" to check the terminal.
-
-    Returns:
-        bool: True to color the board, False otherwise.
-    """
-    if choice == "auto":
-        return supports_color()
-    return choice == "always"
-
-
-def print_view(game: Game, *, color: bool = False) -> None:
-    """Print the player's view of the game and the mine counter.
-
-    Args:
-        game (Game): The game to print.
-        color (bool, optional): Whether to color the board. Defaults to False.
-    """
-    print(game.format(color=color))
-    print(f"Mines remaining: {game.mines_remaining}")
-
-
-def apply_command(game: Game, line: str) -> str | None:
-    """Parse a command and apply it to the game.
-
-    Args:
-        game (Game): The game to apply the command to.
-        line (str): The command, as `r row col` or `f row col [count]`.
-
-    Returns:
-        str | None: The error message, or None if the command was applied.
-    """
-    action, *raw_args = line.lower().split() or [""]
-    try:
-        args = [int(arg) for arg in raw_args]
-    except ValueError:
-        return COMMAND_ERROR
-
-    if action == "r" and len(args) == 2:
-        return REVEAL_ERRORS.get(game.reveal(args[0], args[1]))
-    if action == "f" and len(args) == 2:
-        return FLAG_ERRORS.get(game.flag(args[0], args[1]))
-    if action == "f" and len(args) == 3:
-        return FLAG_ERRORS.get(game.flag(args[0], args[1], flags=args[2]))
-    return COMMAND_ERROR
-
-
 def play(game: Game, *, color: bool = False) -> bool:
     """Read commands and apply them until the game ends.
 
@@ -383,33 +344,79 @@ def play(game: Game, *, color: bool = False) -> bool:
     return ask_play_again()
 
 
-def ask_play_again() -> bool:
-    """Ask whether to start another game.
-
-    Returns:
-        bool: True to play again, False to quit.
-    """
-    return input("\nPlay again? [Y/n] ").strip().lower() in ("", "y", "yes")
-
-
-def ask_choice(prompt: str, choices: list[str]) -> str:
-    """Block the current thread until the input is one of the choices.
-
-    The input is matched case-insensitively.
+def print_view(game: Game, *, color: bool = False) -> None:
+    """Print the player's view of the game and the mine counter.
 
     Args:
-        prompt (str): The prompt to ask.
-        choices (list[str]): The allowed inputs.
+        game (Game): The game to print.
+        color (bool, optional): Whether to color the board. Defaults to False.
+    """
+    print(game.format(color=color))
+    print(f"Mines remaining: {game.mines_remaining}")
+
+
+def apply_command(game: Game, line: str) -> str | None:
+    """Parse a command and apply it to the game.
+
+    Args:
+        game (Game): The game to apply the command to.
+        line (str): The command, as `r row col` or `f row col [count]`.
 
     Returns:
-        str: The chosen input, as written in `choices`.
+        str | None: The error message, or None if the command was applied.
     """
-    by_lowercase = {choice.lower(): choice for choice in choices}
-    while True:
-        choice = input(prompt).strip().lower()
-        if choice in by_lowercase:
-            return by_lowercase[choice]
-        print(PARSE_ERROR)
+    action, *raw_args = line.lower().split() or [""]
+    try:
+        args = [int(arg) for arg in raw_args]
+    except ValueError:
+        return COMMAND_ERROR
+
+    if action == "r" and len(args) == 2:
+        return REVEAL_ERRORS.get(game.reveal(args[0], args[1]))
+    if action == "f" and len(args) == 2:
+        return FLAG_ERRORS.get(game.flag(args[0], args[1]))
+    if action == "f" and len(args) == 3:
+        return FLAG_ERRORS.get(game.flag(args[0], args[1], flags=args[2]))
+    return COMMAND_ERROR
+
+
+def watch(
+    game: Game, args: argparse.Namespace, *, color: bool = False
+) -> bool:
+    """Have an agent play a game, printing each of its steps.
+
+    The viewer can abort the game partway through: with `a` or `q` when
+    stepping with Enter, or with Ctrl-C during any pause.
+
+    Args:
+        game (Game): The game for the agent to play.
+        args (argparse.Namespace): The command line options.
+        color (bool, optional): Whether to color the board. Defaults to False.
+
+    Returns:
+        bool: False if the viewer quit, True otherwise.
+    """
+    agent_cls = AGENTS[args.agent] if args.agent else ask_agent()
+    agent_seed = preset_or_ask(
+        args.agent_seed, "Agent seed: ", lambda x: x >= 0
+    )
+    delay = ask_delay(args)
+    viewer_stop = ""
+
+    def on_step(game: Game, action: Action | None) -> None:
+        """Print the step, then pause, noting if the viewer stopped."""
+        nonlocal viewer_stop
+        print(f"\n{describe_action(game, action)}")
+        print_view(game, color=color)
+        if not game.game_over:
+            viewer_stop = pause(game, delay)
+
+    record = play_game(game, agent_cls(), agent_seed, on_step=on_step)
+    print_summary(record)
+    if viewer_stop:
+        # like play mode: abort starts a new game, quit ends the session
+        return viewer_stop == "a"
+    return ask_play_again()
 
 
 def ask_agent() -> type[Agent]:
@@ -450,6 +457,31 @@ def ask_delay(args: argparse.Namespace) -> float | None:
         print(PARSE_ERROR)
 
 
+def pause(game: Game, delay: float | None) -> str:
+    """Wait between watched steps, aborting the game if the viewer asks.
+
+    Args:
+        game (Game): The game being watched.
+        delay (float | None): The seconds to wait, or None to wait for Enter.
+
+    Returns:
+        str: "q" if the viewer quit, "a" if they aborted, "" otherwise.
+    """
+    try:
+        if delay is not None:
+            sleep(delay)
+            return ""
+        command = input(STEP_PROMPT).strip().lower()
+    except KeyboardInterrupt:
+        print()
+        command = "a"
+
+    if command not in ("a", "q"):
+        return ""
+    game.abort()
+    return command
+
+
 def describe_action(game: Game, action: Action | None) -> str:
     """Describe an agent's action.
 
@@ -486,94 +518,75 @@ def print_summary(record: GameRecord) -> None:
         print(f"\n{MINE_KEY}")
 
 
-def pause(game: Game, delay: float | None) -> str:
-    """Wait between watched steps, aborting the game if the viewer asks.
-
-    Args:
-        game (Game): The game being watched.
-        delay (float | None): The seconds to wait, or None to wait for Enter.
+def ask_play_again() -> bool:
+    """Ask whether to start another game.
 
     Returns:
-        str: "q" if the viewer quit, "a" if they aborted, "" otherwise.
+        bool: True to play again, False to quit.
     """
-    try:
-        if delay is not None:
-            sleep(delay)
-            return ""
-        command = input(STEP_PROMPT).strip().lower()
-    except KeyboardInterrupt:
-        print()
-        command = "a"
-
-    if command not in ("a", "q"):
-        return ""
-    game.abort()
-    return command
+    return input("\nPlay again? [Y/n] ").strip().lower() in ("", "y", "yes")
 
 
-def watch(
-    game: Game, args: argparse.Namespace, *, color: bool = False
-) -> bool:
-    """Have an agent play a game, printing each of its steps.
+def ask_choice(prompt: str, choices: list[str]) -> str:
+    """Block the current thread until the input is one of the choices.
 
-    The viewer can abort the game partway through: with `a` or `q` when
-    stepping with Enter, or with Ctrl-C during any pause.
+    The input is matched case-insensitively.
 
     Args:
-        game (Game): The game for the agent to play.
-        args (argparse.Namespace): The command line options.
-        color (bool, optional): Whether to color the board. Defaults to False.
+        prompt (str): The prompt to ask.
+        choices (list[str]): The allowed inputs.
 
     Returns:
-        bool: False if the viewer quit, True otherwise.
+        str: The chosen input, as written in `choices`.
     """
-    agent_cls = AGENTS[args.agent] if args.agent else ask_agent()
-    agent_seed = preset_or_ask(
-        args.agent_seed, "Agent seed: ", lambda x: x >= 0
-    )
-    delay = ask_delay(args)
-    viewer_stop = ""
-
-    def on_step(game: Game, action: Action | None) -> None:
-        nonlocal viewer_stop
-        print(f"\n{describe_action(game, action)}")
-        print_view(game, color=color)
-        if not game.game_over:
-            viewer_stop = pause(game, delay)
-
-    record = play_game(game, agent_cls(), agent_seed, on_step=on_step)
-    print_summary(record)
-    if viewer_stop:
-        # like play mode: abort starts a new game, quit ends the session
-        return viewer_stop == "a"
-    return ask_play_again()
+    by_lowercase = {choice.lower(): choice for choice in choices}
+    while True:
+        choice = input(prompt).strip().lower()
+        if choice in by_lowercase:
+            return by_lowercase[choice]
+        print(PARSE_ERROR)
 
 
-def run(argv: Sequence[str] | None = None) -> None:
-    """Run the CLI, setting up and playing or watching games until quit.
+def ask_until_int_and(
+    prompt: str, *, predicate: Callable[[int], bool] | None, error: str = ""
+) -> int:
+    """Block the current thread until the input from the prompt is a valid int.
 
     Args:
-        argv (Sequence[str] | None, optional): The command line arguments.
-        Defaults to None, which reads `sys.argv`.
+        prompt (str): The prompt to ask.
+        predicate (Callable[[int], bool] | None): The predicate to check the input against.
+        error (str, optional): The error message to print on failure. Defaults to "".
+
+    Returns:
+        int: The converted int.
     """
-    args = parse_args(argv)
-    color = use_color(args.color)
+    while True:
+        try:
+            value = int(input(prompt))
+            if not predicate:
+                return value
+            if predicate(value):
+                return value
+        except ValueError:
+            pass
 
-    try:
-        while True:
-            mode = args.mode or ask_mode()
-            if mode == "quit":
-                break
+        if error:
+            print(error)
 
-            game = ask_setup(args)
-            if mode == "watch":
-                keep_going = watch(game, args, color=color)
-            else:
-                print(f"\n{HELP}\n")
-                keep_going = play(game, color=color)
-            if not keep_going:
-                break
-            print()
-    except (EOFError, KeyboardInterrupt):
-        # end of input or Ctrl-C during any prompt
-        print()
+
+def preset_or_ask(
+    preset: int | None, prompt: str, predicate: Callable[[int], bool]
+) -> int:
+    """Use a preset value, or ask for one if there is none.
+
+    Args:
+        preset (int | None): The preset value from the command line.
+        prompt (str): The prompt to ask.
+        predicate (Callable[[int], bool]): The predicate to check the input against.
+
+    Returns:
+        int: The preset or asked value.
+    """
+    if preset is not None:
+        return preset
+    return ask_until_int_and(prompt, predicate=predicate, error=PARSE_ERROR)

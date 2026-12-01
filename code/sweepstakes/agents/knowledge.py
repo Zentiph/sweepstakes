@@ -11,43 +11,23 @@ from ..types import HIDDEN_CLUE, Observation, Rules
 
 __all__ = ["UNKNOWN", "Cell", "Component", "Constraint", "Knowledge"]
 
-UNKNOWN = -1
-"""Marker in the determined grid for a cell whose mine count isn't known."""
-
 Cell = tuple[int, int]
 """A (row, col) board position."""
 
-
-def neighbor_sums(grid: np.ndarray) -> np.ndarray:
-    """Sum each cell's 8 neighbors in an integer grid (off-board counts as 0).
-
-    Args:
-        grid (np.ndarray): The 2D grid to sum over.
-
-    Returns:
-        np.ndarray: The neighbor sums, the same shape as `grid`.
-    """
-    height, width = grid.shape
-    padded = np.pad(grid, 1)
-    total = np.zeros((height, width), dtype=int)
-    for row_offset in (0, 1, 2):
-        for col_offset in (0, 1, 2):
-            if row_offset == 1 and col_offset == 1:
-                continue  # skip the cell itself
-            total += padded[
-                row_offset : row_offset + height,
-                col_offset : col_offset + width,
-            ]
-    return total
+UNKNOWN = -1
+"""Marker in the determined grid for a cell whose mine count isn't known."""
 
 
 @dataclass(frozen=True, slots=True)
 class Constraint:
     """The mines in `cells` must add up to exactly `remaining`."""
 
-    cells: tuple[tuple[int, int], ...]  # undetermined hidden neighbors
-    remaining: int  # mines still unaccounted for among them
+    cells: tuple[Cell, ...]
+    """The clue's undetermined hidden neighbors, sorted."""
+    remaining: int
+    """The clue's mines not yet accounted for by determined neighbors."""
     source: Cell
+    """The revealed clue the constraint comes from."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +39,9 @@ class Component:
     """
 
     cells: tuple[Cell, ...]
+    """Every cell in the group, sorted."""
     constraints: tuple[Constraint, ...]
+    """Every constraint on those cells, in their original order."""
 
 
 class Knowledge:
@@ -77,11 +59,7 @@ class Knowledge:
     __slots__ = ("__determined", "__obs", "__rules")
 
     def __init__(self, rules: Rules) -> None:
-        """
-        What an agent has proven about the board, plus the constraints it derives
-        from the latest observation.
-
-        Starts with nothing known.
+        """Start knowing nothing about the board.
 
         Args:
             rules (Rules): The rules of the game being played.
@@ -117,7 +95,7 @@ class Knowledge:
         mask = (self.observation.clues == HIDDEN_CLUE) & (
             self.__determined == UNKNOWN
         )
-        return Knowledge.__cells_of(mask)
+        return _cells_of(mask)
 
     @property
     def known_safe_hidden(self) -> list[Cell]:
@@ -125,7 +103,7 @@ class Knowledge:
         mask = (self.observation.clues == HIDDEN_CLUE) & (
             self.__determined == 0
         )
-        return Knowledge.__cells_of(mask)
+        return _cells_of(mask)
 
     @property
     def mines_left(self) -> int:
@@ -176,7 +154,7 @@ class Knowledge:
         seen = set()
 
         # clues with no undetermined neighbors are fully resolved: skipped
-        for source in Knowledge.__cells_of(revealed & (n_undetermined > 0)):
+        for source in _cells_of(revealed & (n_undetermined > 0)):
             cells = tuple(
                 sorted(
                     neighbor
@@ -254,7 +232,7 @@ class Knowledge:
             cell (Cell): The cell.
 
         Returns:
-            Whether the cell's mine count is known.
+            bool: Whether the cell's mine count is known.
 
         Raises:
             ValueError: If `cell`'s coordinates are negative.
@@ -309,7 +287,7 @@ class Knowledge:
         Returns:
             list[Component]: One component per connected group, largest first.
         """
-        by_cell = Knowledge.__constraints_by_cell(constraints)
+        by_cell = _constraints_by_cell(constraints)
 
         visited_cells: set[Cell] = set()
         components: list[Component] = []
@@ -317,7 +295,7 @@ class Knowledge:
         for start in by_cell:
             if start not in visited_cells:
                 components.append(
-                    Knowledge.__collect_component(
+                    _collect_component(
                         start, constraints, by_cell, visited_cells
                     )
                 )
@@ -325,56 +303,79 @@ class Knowledge:
         components.sort(key=lambda comp: len(comp.cells), reverse=True)
         return components
 
-    @staticmethod
-    def __constraints_by_cell(
-        constraints: list[Constraint],
-    ) -> dict[Cell, list[int]]:
-        """Map each cell to the indices of the constraints that mention it.
 
-        Cells keep the order they are first mentioned in.
-        """
-        by_cell: dict[Cell, list[int]] = {}
-        for index, constraint in enumerate(constraints):
-            for cell in constraint.cells:
-                by_cell.setdefault(cell, []).append(index)
-        return by_cell
+def neighbor_sums(grid: np.ndarray) -> np.ndarray:
+    """Sum each cell's 8 neighbors in an integer grid (off-board counts as 0).
 
-    @staticmethod
-    def __collect_component(
-        start: Cell,
-        constraints: list[Constraint],
-        by_cell: dict[Cell, list[int]],
-        visited_cells: set[Cell],
-    ) -> Component:
-        """BFS from `start` to gather its connected cells and constraints.
+    Args:
+        grid (np.ndarray): The 2D grid to sum over.
 
-        Adds every cell it reaches to `visited_cells`.
-        """
-        visited_cells.add(start)
-        cells = {start}
-        constraint_ids: set[int] = set()
-        queue = deque([start])
+    Returns:
+        np.ndarray: The neighbor sums, the same shape as `grid`.
+    """
+    height, width = grid.shape
+    padded = np.pad(grid, 1)
+    total = np.zeros((height, width), dtype=int)
+    for row_offset in (0, 1, 2):
+        for col_offset in (0, 1, 2):
+            if row_offset == 1 and col_offset == 1:
+                continue  # skip the cell itself
+            total += padded[
+                row_offset : row_offset + height,
+                col_offset : col_offset + width,
+            ]
+    return total
 
-        while queue:
-            cell = queue.popleft()
-            new_ids = [i for i in by_cell[cell] if i not in constraint_ids]
-            constraint_ids.update(new_ids)
-            for index in new_ids:
-                new_cells = [
-                    other
-                    for other in constraints[index].cells
-                    if other not in visited_cells
-                ]
-                visited_cells.update(new_cells)
-                cells.update(new_cells)
-                queue.extend(new_cells)
 
-        return Component(
-            cells=tuple(sorted(cells)),
-            constraints=tuple(constraints[i] for i in sorted(constraint_ids)),
-        )
+def _constraints_by_cell(
+    constraints: list[Constraint],
+) -> dict[Cell, list[int]]:
+    """Map each cell to the indices of the constraints that mention it.
 
-    @staticmethod
-    def __cells_of(mask: np.ndarray) -> list[Cell]:
-        """(row, col) of every True cell in a boolean grid, as plain ints."""
-        return [(int(r), int(c)) for r, c in np.argwhere(mask)]
+    Cells keep the order they are first mentioned in.
+    """
+    by_cell: dict[Cell, list[int]] = {}
+    for index, constraint in enumerate(constraints):
+        for cell in constraint.cells:
+            by_cell.setdefault(cell, []).append(index)
+    return by_cell
+
+
+def _collect_component(
+    start: Cell,
+    constraints: list[Constraint],
+    by_cell: dict[Cell, list[int]],
+    visited_cells: set[Cell],
+) -> Component:
+    """BFS from `start` to gather its connected cells and constraints.
+
+    Adds every cell it reaches to `visited_cells`.
+    """
+    visited_cells.add(start)
+    cells = {start}
+    constraint_ids: set[int] = set()
+    queue = deque([start])
+
+    while queue:
+        cell = queue.popleft()
+        new_ids = [i for i in by_cell[cell] if i not in constraint_ids]
+        constraint_ids.update(new_ids)
+        for index in new_ids:
+            new_cells = [
+                other
+                for other in constraints[index].cells
+                if other not in visited_cells
+            ]
+            visited_cells.update(new_cells)
+            cells.update(new_cells)
+            queue.extend(new_cells)
+
+    return Component(
+        cells=tuple(sorted(cells)),
+        constraints=tuple(constraints[i] for i in sorted(constraint_ids)),
+    )
+
+
+def _cells_of(mask: np.ndarray) -> list[Cell]:
+    """(row, col) of every True cell in a boolean grid, as plain ints."""
+    return [(int(r), int(c)) for r, c in np.argwhere(mask)]
