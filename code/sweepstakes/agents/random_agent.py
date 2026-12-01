@@ -26,6 +26,9 @@ class RandomAgent:
 
         Returns:
             Action: A reveal action, always marked as a guess.
+
+        Raises:
+            RuntimeError: If the agent has not been reset first.
         """
         if self.__rng is None:
             raise RuntimeError(

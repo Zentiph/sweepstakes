@@ -71,18 +71,27 @@ def stylize(text: str, style: str) -> str:
     return f"\033[{style}m{text}\033[0m"
 
 
-def supports_color(stream: TextIO = sys.stdout) -> bool:
+def supports_color(stream: TextIO | None = None) -> bool:
     """Check whether a stream is a terminal that can show ANSI colors.
 
     Honors the NO_COLOR convention (https://no-color.org). On Windows, this also
     turns on the console's ANSI processing if it can.
 
     Args:
-        stream (TextIO, optional): The stream to check. Defaults to sys.stdout.
+        stream (TextIO | None, optional): The stream to check. Defaults to
+        None, which checks `sys.stdout`.
 
     Returns:
         bool: True if colors should be shown, False otherwise.
     """
+    # defaults are evaluated once at import, so that would keep checking the
+    # original stdout even after it's swapped out (redirected, wrapped, etc)
+    # Looking it up here checks whatever stdout is at call time
+    if stream is None:
+        stream = sys.stdout
+    if stream is None:
+        return False
+
     if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("TERM") == "dumb":

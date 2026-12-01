@@ -82,6 +82,25 @@ def test_supports_color_true_for_terminal(monkeypatch: pytest.MonkeyPatch):
     assert supports_color(FakeTerminal())
 
 
+def test_supports_color_default_checks_current_stdout(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("TERM", raising=False)
+    monkeypatch.setattr(ansi.sys, "platform", "linux")
+
+    monkeypatch.setattr(ansi.sys, "stdout", FakeTerminal())
+    assert supports_color()
+    monkeypatch.setattr(ansi.sys, "stdout", io.StringIO())
+    assert not supports_color()
+
+
+def test_supports_color_false_without_stdout(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ansi.sys, "stdout", None)
+
+    assert not supports_color()
+
+
 def test_supports_color_honors_no_color(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("NO_COLOR", "1")
     assert not supports_color(FakeTerminal())

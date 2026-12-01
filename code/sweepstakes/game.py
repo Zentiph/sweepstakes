@@ -209,65 +209,37 @@ class Board:
 
     @property
     def counts(self) -> np.ndarray:
-        """Get the count of mines in each cell.
-
-        Returns:
-            np.ndarray: The count of mines in each cell.
-        """
+        """The count of mines in each cell."""
         return self.__counts
 
     @property
     def clues(self) -> np.ndarray:
-        """Get the clue value in each cell.
-
-        Returns:
-            np.ndarray: The clue value in each cell.
-        """
+        """The clue value in each cell."""
         return self.__clues
 
     @property
     def safe_cells(self) -> int:
-        """Get the number of safe cells in the board.
-
-        Returns:
-            int: The number of safe cells.
-        """
+        """The number of safe cells in the board."""
         return int((self.counts == 0).sum())
 
     @property
     def rules(self) -> Rules:
-        """Get the rules used to generate the board.
-
-        Returns:
-            Rules: The rules used to generate the board.
-        """
+        """The rules used to generate the board."""
         return self.__rules
 
     @property
     def seed(self) -> int:
-        """Get the seed used to generate the board.
-
-        Returns:
-            int: The seed used to generate the board.
-        """
+        """The seed used to generate the board."""
         return self.__seed
 
     @property
     def safe_cell(self) -> tuple[int, int]:
-        """Get the initial safe cell.
-
-        Returns:
-            tuple[int, int]: The initial safe cell.
-        """
+        """The initial safe cell."""
         return self.__safe_cell
 
     @property
     def safe_zone_radius(self) -> int:
-        """Get the initial safe zone radius.
-
-        Returns:
-            int: The initial safe zone radius.
-        """
+        """The initial safe zone radius."""
         return self.__safe_zone_radius
 
     def format(self, *, color: bool = False) -> str:
@@ -520,47 +492,27 @@ class Game:
 
     @property
     def rules(self) -> Rules:
-        """Get the rules used to generate the board.
-
-        Returns:
-            Rules: The rules used to generate the board.
-        """
+        """The rules used to generate the board."""
         return self.__rules
 
     @property
     def seed(self) -> int:
-        """Get the seed used to generate the board.
-
-        Returns:
-            int: The seed used to generate the board.
-        """
+        """The seed used to generate the board."""
         return self.__seed
 
     @property
     def safe_zone_radius(self) -> int:
-        """Get the initial safe zone radius.
-
-        Returns:
-            int: The initial safe zone radius.
-        """
+        """The initial safe zone radius."""
         return self.__safe_zone_radius
 
     @property
     def status(self) -> GameStatus:
-        """Get the status of the game.
-
-        Returns:
-            GameStatus: The status of the game.
-        """
+        """The status of the game."""
         return self.__status
 
     @property
     def game_over(self) -> bool:
-        """Check if the game is over.
-
-        Returns:
-            bool: True if the game is over, False otherwise.
-        """
+        """Whether the game is over."""
         return self.__status in {
             GameStatus.WON,
             GameStatus.LOST,
@@ -569,33 +521,23 @@ class Game:
 
     @property
     def initial_guess(self) -> tuple[int, int] | None:
-        """Get the initial guess for the first move.
+        """The initial guess for the first move.
 
-        Returns `None` if the board has not been generated yet (no guesses).
-
-        Returns:
-            tuple[int, int] | None: The initial guess for the first move.
+        `None` if the board has not been generated yet (no guesses).
         """
         return self.__board.safe_cell if self.__board is not None else None
 
     @property
     def safe_cells(self) -> int | None:
-        """Get the number of safe cells in the board.
+        """The number of safe cells in the board.
 
-        Returns `None` if the board has not been generated yet.
-
-        Returns:
-            int | None: The number of safe cells.
+        `None` if the board has not been generated yet.
         """
         return self.__board.safe_cells if self.__board else None
 
     @property
     def mines_remaining(self) -> int:
-        """Get the number of mines remaining in the board.
-
-        Returns:
-            int: The number of mines remaining in the board.
-        """
+        """The number of mines remaining in the board."""
         return self.__rules.total_mines - int(self.__flags.sum())
 
     def __flood_fill(self, row: int, col: int) -> None:
