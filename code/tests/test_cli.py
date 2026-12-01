@@ -182,6 +182,35 @@ def test_run_watch_abort_then_quit(
     assert "Play again" not in out
 
 
+WATCH_PRESETS = ["--mode", "watch", *WATCH_GAME, "--agent-seed", "4"]
+WATCH_PRESETS += ["--delay", "1"]
+
+
+def test_run_watch_ctrl_c_during_pause_asks_to_play_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    # with every option preset, a new game would otherwise start on its own
+    monkeypatch.setattr("sweepstakes.cli.sleep", interrupt)
+    answers = feed(monkeypatch, "n")
+    run(WATCH_PRESETS)
+
+    out = capsys.readouterr().out
+    assert out.count("Result: aborted") == 1
+    assert next(answers, None) is None
+
+
+def test_run_watch_ctrl_c_while_agent_thinks_asks_to_play_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setattr(AGENTS["random"], "act", interrupt)
+    answers = feed(monkeypatch, "y", "n")
+    monkeypatch.setattr("sweepstakes.cli.sleep", lambda _: None)
+    run(WATCH_PRESETS)
+
+    assert capsys.readouterr().out.count("Game aborted.") == 2
+    assert next(answers, None) is None
+
+
 def test_registry_names_match_agents():
     for name, agent_cls in AGENTS.items():
         assert agent_cls.name == name
@@ -259,7 +288,7 @@ def test_pause_ctrl_c_at_enter_prompt_aborts(
 ):
     monkeypatch.setattr("builtins.input", interrupt)
 
-    assert pause(started, None) == "a"
+    assert pause(started, None) == "i"
     assert started.status == GameStatus.ABORTED
 
 
@@ -277,7 +306,7 @@ def test_pause_ctrl_c_during_sleep_aborts(
 ):
     monkeypatch.setattr("sweepstakes.cli.sleep", interrupt)
 
-    assert pause(started, 1) == "a"
+    assert pause(started, 1) == "i"
     assert started.status == GameStatus.ABORTED
 
 

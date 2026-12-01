@@ -385,8 +385,9 @@ def watch(
 ) -> bool:
     """Have an agent play a game, printing each of its steps.
 
-    The viewer can abort the game partway through: with `a` or `q` when
-    stepping with Enter, or with Ctrl-C during any pause.
+    The viewer can stop the game partway through: with `a` (start a new game)
+    or `q` (quit) when stepping with Enter, or with Ctrl-C at any point, which
+    aborts the game and asks whether to play again.
 
     Args:
         game (Game): The game for the agent to play.
@@ -411,9 +412,16 @@ def watch(
         if not game.game_over:
             viewer_stop = pause(game, delay)
 
-    record = play_game(game, agent_cls(), agent_seed, on_step=on_step)
+    try:
+        record = play_game(game, agent_cls(), agent_seed, on_step=on_step)
+    except KeyboardInterrupt:
+        # Ctrl-C while the agent was thinking, so there's no record to show
+        game.abort()
+        print("\nGame aborted.")
+        return ask_play_again()
+
     print_summary(record)
-    if viewer_stop:
+    if viewer_stop in ("a", "q"):
         # like play mode: abort starts a new game, quit ends the session
         return viewer_stop == "a"
     return ask_play_again()
@@ -465,7 +473,8 @@ def pause(game: Game, delay: float | None) -> str:
         delay (float | None): The seconds to wait, or None to wait for Enter.
 
     Returns:
-        str: "q" if the viewer quit, "a" if they aborted, "" otherwise.
+        str: "q" if the viewer quit, "a" if they aborted, "i" if they
+            pressed Ctrl-C (which also aborts), "" otherwise.
     """
     try:
         if delay is not None:
@@ -474,9 +483,9 @@ def pause(game: Game, delay: float | None) -> str:
         command = input(STEP_PROMPT).strip().lower()
     except KeyboardInterrupt:
         print()
-        command = "a"
+        command = "i"
 
-    if command not in ("a", "q"):
+    if command not in ("a", "q", "i"):
         return ""
     game.abort()
     return command

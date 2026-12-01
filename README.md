@@ -89,7 +89,7 @@ Rows and columns start at 0, numbered along the board's edges. The mine counter 
 
 Watching also asks for an agent from the registry (the available names are printed), an agent seed, and the pacing: a number of seconds to pause between steps, or blank to step with Enter. The agent's opening reveal is always the center cell.
 
-Each step prints the agent's action, such as `reveal (3, 4) [guess]`, then the board. To stop a game partway through, type `a` (abort and start a new game) or `q` (quit) at the Enter prompt, or press Ctrl-C during a timed pause. When the game ends, a summary shows the result, the safe cells cleared out of the total, and the agent's reveals and guesses. Agents are also aborted after 20 invalid actions, or after too many actions in total.
+Each step prints the agent's action, such as `reveal (3, 4) [guess]`, then the board. To stop a game partway through, type `a` (abort and start a new game) or `q` (quit) at the Enter prompt, or press Ctrl-C at any point, which aborts the game and asks whether to play again. When the game ends, a summary shows the result, the safe cells cleared out of the total, and the agent's reveals and guesses. Agents are also aborted after 20 invalid actions, or after too many actions in total.
 
 #### Command line options
 
