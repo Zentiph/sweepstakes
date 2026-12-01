@@ -6,6 +6,7 @@ from typing import Protocol
 
 from ..types import Action, Observation
 from .csp import CSPAgent
+from .probabilistic import ProbabilisticAgent
 from .random_agent import RandomAgent
 from .rule_based import RuleBasedAgent
 
@@ -45,6 +46,7 @@ AGENTS: dict[str, type[Agent]] = {
     RandomAgent.name: RandomAgent,
     RuleBasedAgent.name: RuleBasedAgent,
     CSPAgent.name: CSPAgent,
+    ProbabilisticAgent.name: ProbabilisticAgent,
 }
 """
 Every agent available to the CLI and experiments, by name. Register a new

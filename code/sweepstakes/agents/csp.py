@@ -8,7 +8,7 @@ from itertools import product
 import numpy as np
 
 from ..types import HIDDEN_CLUE, Action, ActionKind, Observation
-from .knowledge import Cell, Component, Knowledge
+from .knowledge import Cell, Component, Constraint, Knowledge
 
 __all__ = [
     "CSPAgent",
@@ -51,6 +51,18 @@ class ComponentResult:
     """For each mine total, the values each cell took (in `cells` order)
     across the solutions with that total."""
 
+    def record(self, solution: tuple[int, ...]) -> None:
+        """Note each cell's value under the solution's mine total.
+
+        Args:
+            solution (tuple[int, ...]): A solution, in `cells` order.
+        """
+        seen = self.by_total.setdefault(
+            sum(solution), [set() for _ in solution]
+        )
+        for i, value in enumerate(solution):
+            seen[i].add(value)
+
 
 class CSPAgent:
     """Finds every cell whose value is the same in all consistent boards.
@@ -65,6 +77,9 @@ class CSPAgent:
 
     When nothing is determined, it guesses randomly, exactly like the rule-based
     agent, so differences between them come only from deduction.
+
+    Subclasses can change how it guesses by overriding `_guess`, and what each
+    component records by overriding `_new_result`.
     """
 
     name = "csp"
@@ -77,7 +92,7 @@ class CSPAgent:
                 component before giving up on it. Defaults to 200_000.
         """
         self.__node_limit = node_limit
-        self.__rng: np.random.Generator | None = None
+        self._rng: np.random.Generator | None = None
         self.__knowledge: Knowledge | None = None
         self.__queue = deque[Action]()
         # last turn's search result per component (None if it was skipped)
@@ -93,7 +108,7 @@ class CSPAgent:
         Returns:
             Action: The next action.
         """
-        if self.__rng is None:
+        if self._rng is None:
             raise RuntimeError(
                 "Agent must be reset with reset() before calling act()"
             )
@@ -117,7 +132,7 @@ class CSPAgent:
         if action is not None:
             return action
 
-        return self.__guess(knowledge)
+        return self._guess(knowledge)
 
     def reset(self, seed: int) -> None:
         """Forget everything and reseed the guessing RNG.
@@ -125,11 +140,91 @@ class CSPAgent:
         Args:
             seed (int): The seed for this agent's random guesses.
         """
-        self.__rng = np.random.default_rng(seed)
+        self._rng = np.random.default_rng(seed)
         self.__knowledge = None
         self.__queue.clear()
         self.__cache = {}
         self.stats = SearchStats()
+
+    def _guess(self, knowledge: Knowledge) -> Action:
+        """Reveal a uniformly random undetermined hidden cell.
+
+        Called when nothing is left to deduce. Override to guess differently.
+
+        Args:
+            knowledge (Knowledge): The knowledge, already updated this turn.
+
+        Returns:
+            Action: The reveal, marked as a guess.
+
+        Raises:
+            RuntimeError: If no hidden cell is left undetermined.
+        """
+        assert self._rng is not None
+        candidates = knowledge.undetermined_hidden
+        if not candidates:
+            raise RuntimeError("Nothing left to deduce or guess")
+        row, col = candidates[int(self._rng.integers(len(candidates)))]
+        return Action(ActionKind.REVEAL, row, col, is_guess=True)
+
+    def _new_result(
+        self, component: Component, max_stack: int
+    ) -> ComponentResult:
+        """Make the empty result that records a component's solutions.
+
+        Override to record more about each solution.
+
+        Args:
+            component (Component): The component about to be searched.
+            max_stack (int): The most mines a cell can hold.
+
+        Returns:
+            ComponentResult: The empty result.
+        """
+        return ComponentResult(component.cells)
+
+    def _solve(
+        self, knowledge: Knowledge, constraints: list[Constraint]
+    ) -> list[tuple[Component, ComponentResult | None]]:
+        """Enumerate the solutions of every component of the constraints.
+
+        A component's solutions depend only on the component itself, so one
+        unchanged since the previous call reuses that call's result.
+
+        Args:
+            knowledge (Knowledge): The knowledge the constraints came from.
+            constraints (list[Constraint]): The constraints to solve.
+
+        Returns:
+            list[tuple[Component, ComponentResult | None]]: Each component,
+                largest first, with its result, or None if it went over the
+                node limit.
+        """
+        max_stack = knowledge.rules.max_mines_per_tile
+        previous = self.__cache
+        self.__cache = {}
+        solved: list[tuple[Component, ComponentResult | None]] = []
+
+        for component in Knowledge.components(constraints):
+            result: ComponentResult | None
+            if component in previous:
+                result = previous[component]
+            else:
+                result = self._new_result(component, max_stack)
+                try:
+                    enumerate_solutions(
+                        component,
+                        max_stack,
+                        result.record,
+                        self.stats,
+                        self.__node_limit,
+                    )
+                except SearchLimitExceeded:
+                    result = None  # too big to search: learn nothing from it
+            self.__cache[component] = result
+            solved.append((component, result))
+
+        return solved
 
     def __next_queued(self, obs: Observation) -> Action | None:
         """Pop the next action whose cell is still hidden."""
@@ -148,57 +243,19 @@ class CSPAgent:
         Returns:
             bool: True if anything new was determined.
         """
-        max_stack = knowledge.rules.max_mines_per_tile
         constraints = knowledge.constraints
         if not constraints:
             return self.__settle_outside(
                 knowledge, [], knowledge.outside([]), knowledge.mines_left
             )
 
-        components = Knowledge.components(constraints)
-        results = []
-        # a component's solutions depend only on the component itself, so one
-        # that is unchanged since last turn reuses last turn's result (or skip)
-        previous = self.__cache
-        self.__cache = {}
-        for component in components:
-            if component in previous:
-                cached = previous[component]
-                self.__cache[component] = cached
-                if cached is None:
-                    self.stats.skipped_components += 1
-                else:
-                    results.append(cached)
-                continue
-
-            result = ComponentResult(component.cells)
-
-            def record(
-                solution: tuple[int, ...], result: ComponentResult = result
-            ) -> None:
-                """Note each cell's value under the solution's mine total."""
-                total = sum(solution)
-                seen = result.by_total.setdefault(
-                    total, [set() for _ in solution]
-                )
-                for i, value in enumerate(solution):
-                    seen[i].add(value)
-
-            try:
-                enumerate_solutions(
-                    component, max_stack, record, self.stats, self.__node_limit
-                )
-            except SearchLimitExceeded:
-                # too big to search: learn nothing from it this turn
-                self.stats.skipped_components += 1
-                self.__cache[component] = None
-                continue
-            self.__cache[component] = result
-            results.append(result)
+        solved = self._solve(knowledge, constraints)
+        results = [result for _, result in solved if result is not None]
+        self.stats.skipped_components += len(solved) - len(results)
 
         # a skipped component's mine total is unknown, so the global mine count
         # can't be applied exactly on this turn
-        skipped = len(results) < len(components)
+        skipped = len(results) < len(solved)
         outside = knowledge.outside(constraints)
         return self.__settle(knowledge, results, outside, skipped)
 
@@ -291,14 +348,6 @@ class CSPAgent:
         for row, col in knowledge.known_safe_hidden:
             self.__queue.append(Action(ActionKind.REVEAL, row, col))
 
-    def __guess(self, knowledge: Knowledge) -> Action:
-        """Reveal a uniformly random undetermined hidden cell."""
-        assert self.__rng is not None
-        candidates = knowledge.undetermined_hidden
-        if not candidates:
-            raise RuntimeError("Nothing left to deduce or guess")
-        row, col = candidates[int(self.__rng.integers(len(candidates)))]
-        return Action(ActionKind.REVEAL, row, col, is_guess=True)
 
 
 def propagate(knowledge: Knowledge) -> bool:

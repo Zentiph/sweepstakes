@@ -119,6 +119,9 @@ Options that can never make a valid game, such as more mines than fit on the boa
 | Name | Agent |
 | --- | --- |
 | `random` | Reveals a random hidden, unflagged cell every turn. The performance floor for other agents. |
+| `rule_based` | Deduces from one clue at a time, and guesses randomly when no rule applies. |
+| `csp` | Finds every cell that is forced across all boards consistent with the clues and the mine count (backtracking with forward checking), and guesses randomly otherwise. |
+| `probabilistic` | Deduces like `csp`, but guesses the cell with the highest exact chance of being safe, weighting boards by how likely the generator is to make them. Components too large to enumerate are estimated by Monte Carlo sampling. |
 
 ### Development
 
