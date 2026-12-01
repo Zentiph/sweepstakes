@@ -16,6 +16,7 @@ class RandomAgent:
     name = "random"
 
     def __init__(self) -> None:
+        """Reveals a uniformly random hidden, unflagged cell every turn."""
         self.__rng: np.random.Generator | None = None
 
     def act(self, obs: Observation) -> Action:

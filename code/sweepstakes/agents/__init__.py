@@ -6,10 +6,14 @@ from typing import Protocol
 
 from ..types import Action, Observation
 from .random_agent import RandomAgent
+from .rule_based import RuleBasedAgent
 
 __all__ = ["AGENTS", "Agent"]
 
-AGENTS: dict[str, type[Agent]] = {RandomAgent.name: RandomAgent}
+AGENTS: dict[str, type[Agent]] = {
+    RandomAgent.name: RandomAgent,
+    RuleBasedAgent.name: RuleBasedAgent,
+}
 """
 Every agent available to the CLI and experiments, by name. Register a new
 agent by adding its class here.
