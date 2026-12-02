@@ -1,0 +1,2 @@
+# Extra packages for the scripts in resources/ (charts and heatmap)
+matplotlib>=3.8

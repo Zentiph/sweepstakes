@@ -23,7 +23,7 @@ Agents are evaluated on large sets of seeded boards across difficulty levels and
 ```
 sweepstakes/
 ├── code/          # Game engine, agents, experiments, and visualizer
-├── resources/     # References, project notes, and presentation slides
+├── resources/     # References, notes, slides, and experiment scripts (see resources/README.md)
 ├── mypy.ini       # Type checker settings
 ├── requirements.txt
 ├── requirements-dev.txt
