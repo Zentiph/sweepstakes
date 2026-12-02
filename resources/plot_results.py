@@ -50,6 +50,9 @@ class Metric:
     scale: float = 1.0
     log: bool = False
     binomial: bool = False
+    pooled: Callable[[dict[str, str]], tuple[float, float]] | None = None
+    """If set, (successes, trials) per game: the chart shows the rate over
+    every trial in the group, not a mean of per-game rates."""
 
 
 def _float(column: str) -> Callable[[dict[str, str]], float | None]:
@@ -60,6 +63,23 @@ def _float(column: str) -> Callable[[dict[str, str]], float | None]:
         return float(text) if text != "" else None
 
     return read
+
+
+def _guesses_per_cleared(row: dict[str, str]) -> float | None:
+    """Guesses per 100 safe cells revealed, so longer games aren't penalized."""
+    cleared = int(row["safe_cells_revealed"])
+    return 100 * int(row["guesses"]) / cleared if cleared else None
+
+
+def _guess_outcomes(row: dict[str, str]) -> tuple[float, float]:
+    """(guesses that hit no mine, guesses).
+
+    Deductions are sound, so a lost game ended on exactly one failed guess
+    and every other guess survived.
+    """
+    guesses = int(row["guesses"])
+    failed = 1 if row["status"] == "lost" and guesses else 0
+    return guesses - failed, guesses
 
 
 METRICS = (
@@ -79,6 +99,20 @@ METRICS = (
         scale=100,
     ),
     Metric("guesses", "Guesses per game", "Guesses", _float("guesses")),
+    Metric(
+        "guesses_per_cleared",
+        "Guesses per 100 safe cells cleared",
+        "Guesses / 100 cleared",
+        _guesses_per_cleared,
+    ),
+    Metric(
+        "guess_success",
+        "Guess success rate (guesses that hit no mine)",
+        "Safe guesses (%)",
+        lambda row: None,
+        scale=100,
+        pooled=_guess_outcomes,
+    ),
     Metric(
         "time_per_reveal",
         "Time per reveal",
@@ -278,6 +312,15 @@ def summarize(
     group: list[dict[str, str]], metric: Metric
 ) -> tuple[float, float, int] | None:
     """The scaled mean, its standard error, and the number of values."""
+    if metric.pooled is not None:
+        outcomes = [metric.pooled(row) for row in group]
+        successes = sum(s for s, _ in outcomes)
+        trials = sum(t for _, t in outcomes)
+        if not trials:
+            return None
+        rate = successes / trials
+        stderr = math.sqrt(rate * (1 - rate) / trials)
+        return rate * metric.scale, stderr * metric.scale, len(group)
     values = [v for v in map(metric.value, group) if v is not None]
     if not values:
         return None
