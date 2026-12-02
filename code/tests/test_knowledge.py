@@ -325,9 +325,7 @@ def test_components_merge_chained_constraints():
         cells=((0, 0), (0, 1), (0, 2), (0, 3)),
         constraints=(c, a, b),  # in input order
     )
-    assert components[1] == Component(
-        cells=((9, 9),), constraints=(unrelated,)
-    )
+    assert components[1] == Component(cells=((9, 9),), constraints=(unrelated,))
 
 
 def test_components_ties_keep_discovery_order():

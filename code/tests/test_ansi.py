@@ -132,3 +132,10 @@ def test_supports_color_uses_windows_console_check(
     monkeypatch.setattr(ansi, "_enable_windows_ansi", lambda: False)
 
     assert not supports_color(FakeTerminal())
+
+
+def test_visible_width_ignores_styles():
+    from sweepstakes.ansi import stylize, visible_width
+
+    assert visible_width("abc") == 3
+    assert visible_width(stylize("abc", "1;31") + "d") == 4

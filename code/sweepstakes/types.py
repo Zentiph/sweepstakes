@@ -179,3 +179,13 @@ class GameRecord:
     """The agent's name in the registry."""
     agent_seed: int
     """The seed the agent was reset with."""
+    nodes: int | None = None
+    """
+    Backtracking search nodes (variable assignments tried) over the whole
+    game, or None if the agent doesn't search.
+    """
+    backtracks: int | None = None
+    """
+    Search assignments undone over the whole game, or None if the agent
+    doesn't search.
+    """

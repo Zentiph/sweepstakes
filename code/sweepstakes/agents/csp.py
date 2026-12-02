@@ -349,7 +349,6 @@ class CSPAgent:
             self.__queue.append(Action(ActionKind.REVEAL, row, col))
 
 
-
 def propagate(knowledge: Knowledge) -> bool:
     """Apply single-constraint rules until nothing changes.
 

@@ -1,6 +1,8 @@
 """Tests for the command line interface."""
 
+import csv
 from collections.abc import Iterator
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,7 +18,10 @@ from sweepstakes.cli import (
     REVEAL_ERRORS,
     apply_command,
     ask_choice,
+    csv_paths,
     describe_action,
+    parse_agent_names,
+    tile_blocks,
     parse_args,
     pause,
     run,
@@ -532,3 +537,493 @@ def test_run_watch_prompted_delay(
     assert "Result: lost" in capsys.readouterr().out
     assert slept and set(slept) == {0.5}
     assert next(answers, None) is None
+
+
+COMPARE = ["--mode", "compare", *BOARD, "--seed", "0", "--radius", "1"]
+COMPARE_PRESETS = [*COMPARE, "--agents", "random", "csp", "--games", "3"]
+COMPARE_PRESETS += ["--agent-seed", "0", "--no-csv", "--no-show-boards"]
+
+
+def test_parse_args_reads_compare_presets():
+    args = parse_args(COMPARE_PRESETS)
+
+    assert args.mode == "compare"
+    assert args.agents == ["random", "csp"]
+    assert args.games == 3
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["csp", "random"], ["csp", "random"]),
+        (["csp", "csp", "random", "csp"], ["csp", "random"]),
+        (["csp", "all"], list(AGENTS)),
+        (["csp", "csp"], None),
+        (["csp"], None),
+        ([], None),
+    ],
+)
+def test_parse_agent_names(names: list[str], expected: list[str] | None):
+    assert parse_agent_names(names) == expected
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--agents", "csp"],
+        ["--agents", "csp", "csp"],
+        ["--agents", "nobody", "csp"],
+        ["--games", "0"],
+    ],
+)
+def test_parse_args_rejects_bad_compare_presets(argv: list[str]):
+    with pytest.raises(SystemExit):
+        parse_args(argv)
+
+
+def test_run_compare_with_presets_needs_no_input(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    answers = feed(monkeypatch, "n")
+    run(COMPARE_PRESETS)
+
+    out = capsys.readouterr().out
+    assert "Played 3/3 games" in out
+    assert "board seeds 0-2, agent seeds 0-2" in out
+    for title in ("Wins", "Safe cells cleared", "Guesses per game"):
+        assert title in out
+    assert "best (max)" in out
+    assert "best (min)" in out
+    assert "Warning" not in out
+    # random doesn't search, so its search rows are blank
+    nodes_table = out.split("Search nodes per game")[1].split("\n\n")[0]
+    assert "Backtracks per game" in out
+    assert any(
+        line.split() == ["random", "-", "-", "-"]
+        for line in nodes_table.splitlines()
+    )
+    assert any(
+        line.split()[0] == "csp" and line.split()[1] != "-"
+        for line in nodes_table.splitlines()[2:]
+    )
+    assert next(answers, None) is None
+
+
+def test_run_compare_prompts_for_agents_games_and_seed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    answers = feed(
+        monkeypatch, "csp", "csp nobody", "all", "0", "2", "5", "", "", "n"
+    )
+    run(COMPARE)
+
+    out = capsys.readouterr().out
+    assert out.count(PARSE_ERROR) == 3
+    assert "agent seeds 5-6" in out
+    for name in AGENTS:
+        assert f"  {name}" in out
+    assert next(answers, None) is None
+
+
+def test_run_compare_mode_prompt(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    answers = feed(monkeypatch, "c", "n")
+    run(COMPARE_PRESETS[2:])
+
+    assert "Played 3/3 games" in capsys.readouterr().out
+    assert next(answers, None) is None
+
+
+def test_run_compare_ctrl_c_shows_results_so_far(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    games_started = 0
+    real_reset = AGENTS["csp"].reset
+
+    def reset_then_interrupt(self: object, seed: int) -> None:
+        nonlocal games_started
+        games_started += 1
+        if games_started > 2:
+            raise KeyboardInterrupt
+        real_reset(self, seed)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AGENTS["csp"], "reset", reset_then_interrupt)
+    answers = feed(monkeypatch, "n")
+    run(
+        [
+            *COMPARE,
+            "--agents",
+            "random",
+            "csp",
+            "--games",
+            "5",
+            "--agent-seed",
+            "0",
+            "--no-show-boards",
+            "--no-csv",
+        ]
+    )
+
+    out = capsys.readouterr().out
+    assert "Comparison stopped after 2/5 games." in out
+    assert "board seeds 0-1" in out
+    assert "Wins" in out
+    assert next(answers, None) is None
+
+
+def test_run_compare_ctrl_c_before_any_game(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setattr(AGENTS["random"], "act", interrupt)
+    answers = feed(monkeypatch, "n")
+    run(COMPARE_PRESETS)
+
+    out = capsys.readouterr().out
+    assert "stopped after 0/3 games" in out
+    assert "nothing to compare" in out
+    assert "Wins" not in out
+    assert next(answers, None) is None
+
+
+@pytest.mark.parametrize(
+    ("argv", "warning"),
+    [
+        (
+            [*COMPARE_PRESETS, "--agent", "csp", "--step", "--color", "never"],
+            "Warning: compare mode ignores --color, --agent, --step.",
+        ),
+        (
+            [*WATCH_PRESETS, "--agents", "all", "--games", "2"],
+            "Warning: watch mode ignores --agents, --games.",
+        ),
+        (
+            ["--mode", "play", *TINY_GAME, "--agent-seed", "1", "--delay", "0"],
+            "Warning: play mode ignores --agent-seed, --delay.",
+        ),
+    ],
+)
+def test_run_warns_about_unused_options(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    warning: str,
+):
+    monkeypatch.setattr("sweepstakes.cli.sleep", lambda _: None)
+    feed(monkeypatch, "r 1 1", "n")
+    run(argv)
+
+    assert capsys.readouterr().out.count(warning) == 1
+
+
+def test_run_warns_once_per_mode(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    answers = feed(monkeypatch, "p", "r 1 1", "y", "p", "r 1 1", "y", "q")
+    run([*TINY_GAME, "--games", "2"])
+
+    assert capsys.readouterr().out.count("Warning") == 1
+    assert next(answers, None) is None
+
+
+def test_run_watch_summary_shows_search_work(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    feed(monkeypatch, "n")
+    run(
+        ["--mode", "watch", *BOARD, "--seed", "4", "--radius", "1"]
+        + ["--agent", "csp", "--agent-seed", "4", "--delay", "0"]
+    )
+
+    out = capsys.readouterr().out
+    assert "Search nodes: " in out
+    assert "Backtracks: " in out
+
+
+def test_run_watch_summary_hides_search_work_for_non_searchers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    feed(monkeypatch, "n")
+    run(WATCH_PRESETS[:-2] + ["--delay", "0"])
+
+    out = capsys.readouterr().out
+    assert "Result:" in out
+    assert "Search nodes" not in out
+
+
+SHOW_BOARDS = [*COMPARE_PRESETS[:-1], "--show-boards", "--color", "never"]
+
+
+def test_run_compare_show_boards(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setenv("COLUMNS", "200")
+    answers = feed(monkeypatch, "n")
+    run(SHOW_BOARDS)
+
+    out = capsys.readouterr().out
+    assert out.count(MINE_KEY) == 1
+    assert "Game 1/3 (board seed 0, agent seed 0)" in out
+    assert "Game 3/3 (board seed 2, agent seed 2)" in out
+    assert "Played" not in out
+    # the two boards share rows, so each title line holds both agents
+    titles = [line for line in out.splitlines() if line.startswith("random: ")]
+    assert len(titles) == 3
+    assert all("    csp: " in line for line in titles)
+    assert "Warning" not in out
+    assert "\x1b[" not in out
+    assert next(answers, None) is None
+
+
+def test_run_compare_show_boards_prompt(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    answers = feed(monkeypatch, "y", "n")
+    run(COMPARE_PRESETS[:-1])
+
+    assert "Game 3/3" in capsys.readouterr().out
+    assert next(answers, None) is None
+
+
+def test_run_compare_show_boards_colors_boards(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    feed(monkeypatch, "n")
+    run([*SHOW_BOARDS[:-1], "always"])
+
+    assert "\x1b[" in capsys.readouterr().out
+
+
+def test_run_compare_warns_about_color_without_boards(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    feed(monkeypatch, "n")
+    run([*COMPARE_PRESETS, "--color", "always"])
+
+    out = capsys.readouterr().out
+    assert "Warning: compare mode ignores --color." in out
+    assert "\x1b[" not in out
+
+
+def test_run_play_warns_about_show_boards(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    feed(monkeypatch, "r 1 1", "n")
+    run(["--mode", "play", *TINY_GAME, "--show-boards"])
+
+    out = capsys.readouterr().out
+    assert "Warning: play mode ignores --show-boards/--no-show-boards." in out
+
+
+def block(name: str, width: int, height: int = 2) -> list[str]:
+    """A block of `height` lines, each `width` wide, filled with `name`."""
+    return [name * width] * height
+
+
+@pytest.mark.parametrize(
+    ("columns", "count", "per_row"),
+    [
+        (200, 2, 2),
+        (200, 4, 4),
+        (40, 4, 4),
+        (30, 4, 2),  # 3 fit, but 4 go 2 by 2
+        (10, 3, 1),  # too narrow for even one still shows one per row
+        (30, 3, 3),
+    ],
+)
+def test_tile_blocks_fits_the_terminal(
+    monkeypatch: pytest.MonkeyPatch, columns: int, count: int, per_row: int
+):
+    monkeypatch.setenv("COLUMNS", str(columns))
+    names = "abcd"[:count]
+    grid = tile_blocks([block(name, 6) for name in names])
+
+    first_line = grid.splitlines()[0]
+    assert first_line.split() == [n * 6 for n in names[:per_row]]
+
+
+def test_tile_blocks_pads_by_visible_width(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("COLUMNS", "200")
+    styled = "\x1b[1mab\x1b[0m"
+    grid = tile_blocks([[styled, "abcd"], ["x"]])
+
+    first, second = grid.splitlines()
+    # the styled line is padded to 4 visible characters, then the gap
+    assert first == styled + "  " + "    " + "x"
+    assert second == "abcd"
+
+
+def test_tile_blocks_empty():
+    assert tile_blocks([]) == ""
+
+
+def read_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", encoding="utf-8") as file:
+        return list(csv.DictReader(file))
+
+
+CSV_RUN = [*COMPARE_PRESETS[:-2], "--no-show-boards"]  # without --no-csv
+
+
+def test_run_compare_saves_csv(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+):
+    answers = feed(monkeypatch, "n")
+    run([*CSV_RUN, "--csv", str(tmp_path / "results.csv")])
+
+    out = capsys.readouterr().out
+    assert f"Saved every game to {tmp_path / 'results.csv'}" in out
+    assert f"Saved the summary to {tmp_path / 'results_summary.csv'}" in out
+    assert next(answers, None) is None
+
+    rows = read_csv(tmp_path / "results.csv")
+    assert [(r["game"], r["agent"]) for r in rows] == [
+        ("1", "random"),
+        ("1", "csp"),
+        ("2", "random"),
+        ("2", "csp"),
+        ("3", "random"),
+        ("3", "csp"),
+    ]
+    assert [r["board_seed"] for r in rows[::2]] == ["0", "1", "2"]
+    assert {r["nodes"] for r in rows if r["agent"] == "random"} == {""}
+    assert all(r["nodes"] != "" for r in rows if r["agent"] == "csp")
+    assert {(r["width"], r["mines"], r["radius"]) for r in rows} == {
+        ("9", "10", "1")
+    }
+
+    summary = read_csv(tmp_path / "results_summary.csv")
+    assert [r["agent"] for r in summary] == ["random", "csp"]
+    assert all(r["games"] == "3" for r in summary)
+    assert summary[0]["nodes_mean"] == ""
+    assert summary[1]["nodes_mean"] != ""
+    assert summary[1]["reveals_best"] == ""
+
+
+def test_run_compare_csv_never_replaces_files(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+):
+    (tmp_path / "results.csv").write_text("keep me")
+    feed(monkeypatch, "n")
+    run([*CSV_RUN, "--csv", str(tmp_path / "results.csv")])
+
+    assert (tmp_path / "results.csv").read_text() == "keep me"
+    assert len(read_csv(tmp_path / "results-2.csv")) == 6
+    assert (tmp_path / "results-2_summary.csv").exists()
+
+
+def test_run_compare_prompts_for_csv_path(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+):
+    bad = tmp_path / "missing" / "dir" / "out"
+    answers = feed(monkeypatch, str(bad), str(tmp_path / "out"), "n")
+    run(CSV_RUN)
+
+    out = capsys.readouterr().out
+    assert "Couldn't save the results" in out
+    assert (tmp_path / "out.csv").exists()
+    assert (tmp_path / "out_summary.csv").exists()
+    assert next(answers, None) is None
+
+
+def test_run_compare_blank_csv_prompt_skips(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+):
+    monkeypatch.chdir(tmp_path)
+    answers = feed(monkeypatch, "  ", "n")
+    run(CSV_RUN)
+
+    assert "Saved" not in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+    assert next(answers, None) is None
+
+
+def test_run_compare_bad_preset_csv_path_does_not_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+):
+    answers = feed(monkeypatch, "n")
+    run([*CSV_RUN, "--csv", str(tmp_path / "missing" / "out.csv")])
+
+    assert "Couldn't save the results" in capsys.readouterr().out
+    assert next(answers, None) is None
+
+
+def test_run_compare_saves_games_finished_before_ctrl_c(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+):
+    games_started = 0
+    real_reset = AGENTS["csp"].reset
+
+    def reset_then_interrupt(self: object, seed: int) -> None:
+        nonlocal games_started
+        games_started += 1
+        if games_started > 2:
+            raise KeyboardInterrupt
+        real_reset(self, seed)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AGENTS["csp"], "reset", reset_then_interrupt)
+    feed(monkeypatch, "n")
+    run([*CSV_RUN, "--csv", str(tmp_path / "partial.csv")])
+
+    assert len(read_csv(tmp_path / "partial.csv")) == 4  # 2 games x 2 agents
+
+
+def test_csv_paths(tmp_path: Path):
+    assert csv_paths(tmp_path / "a.csv") == (
+        tmp_path / "a.csv",
+        tmp_path / "a_summary.csv",
+    )
+    assert csv_paths(tmp_path / "a") == (
+        tmp_path / "a.csv",
+        tmp_path / "a_summary.csv",
+    )
+    assert csv_paths(tmp_path / "a.tsv")[1] == tmp_path / "a_summary.tsv"
+
+    # a taken summary name also moves the records
+    (tmp_path / "a_summary.csv").touch()
+    assert csv_paths(tmp_path / "a.csv") == (
+        tmp_path / "a-2.csv",
+        tmp_path / "a-2_summary.csv",
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "warning"),
+    [
+        (
+            ["--mode", "play", *TINY_GAME, "--csv", "x.csv"],
+            "Warning: play mode ignores --csv.",
+        ),
+        (
+            ["--mode", "play", *TINY_GAME, "--no-csv"],
+            "Warning: play mode ignores --no-csv.",
+        ),
+    ],
+)
+def test_run_play_warns_about_csv(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    warning: str,
+):
+    feed(monkeypatch, "r 1 1", "n")
+    run(argv)
+
+    assert warning in capsys.readouterr().out
+
+
+def test_parse_args_rejects_csv_and_no_csv():
+    with pytest.raises(SystemExit):
+        parse_args(["--csv", "x.csv", "--no-csv"])

@@ -1,12 +1,22 @@
-"""A CLI for playing/observing sweepstakes."""
+"""A CLI for playing, watching, and comparing sweepstakes agents."""
 
 import argparse
+import shutil
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from time import sleep
 
 from .agents import AGENTS, Agent
-from .ansi import supports_color
-from .experiments import play_game
+from .ansi import supports_color, visible_width
+from .experiments import (
+    AgentSummary,
+    Stat,
+    compare_agents,
+    play_game,
+    summarize,
+    write_records_csv,
+    write_summary_csv,
+)
 from .game import Game
 from .types import (
     Action,
@@ -66,9 +76,32 @@ FLAG_ERRORS = {
 }
 """The message for each invalid flag result."""
 
+MIN_COMPARED = 2
+"""The fewest agents a comparison can have."""
+
+MODE_OPTIONS = {
+    "color": ("--color", {"play", "watch", "compare"}),
+    "agent": ("--agent", {"watch"}),
+    "agent_seed": ("--agent-seed", {"watch", "compare"}),
+    "delay": ("--delay", {"watch"}),
+    "step": ("--step", {"watch"}),
+    "agents": ("--agents", {"compare"}),
+    "games": ("--games", {"compare"}),
+    "show_boards": ("--show-boards/--no-show-boards", {"compare"}),
+    "csv": ("--csv", {"compare"}),
+    "no_csv": ("--no-csv", {"compare"}),
+}
+"""
+Each mode-specific option's destination, mapped to its flag and the modes
+that use it. Options left out are used by every mode.
+"""
+
+BOARD_GAP = 4
+"""Spaces between boards shown side by side."""
+
 
 def run(argv: Sequence[str] | None = None) -> None:
-    """Run the CLI, setting up and playing or watching games until quit.
+    """Run the CLI, setting up and playing, watching, or comparing until quit.
 
     Args:
         argv (Sequence[str] | None, optional): The command line arguments.
@@ -76,16 +109,22 @@ def run(argv: Sequence[str] | None = None) -> None:
     """
     args = parse_args(argv)
     color = use_color(args.color)
+    warned_modes: set[str] = set()
 
     try:
         while True:
             mode = args.mode or ask_mode()
             if mode == "quit":
                 break
+            if mode not in warned_modes:
+                warned_modes.add(mode)
+                warn_unused(args, mode)
 
             game = ask_setup(args)
             if mode == "watch":
                 keep_going = watch(game, args, color=color)
+            elif mode == "compare":
+                keep_going = compare(game, args, color=color)
             else:
                 print(f"\n{HELP}\n")
                 keep_going = play(game, color=color)
@@ -112,10 +151,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(
         prog="python -m sweepstakes",
-        description="Play Minesweeper, or watch an agent play it. "
-        + "Options skip their prompts; anything left out is asked for.",
+        description="Play Minesweeper, watch an agent play it, or compare "
+        + "agents over many games. Options skip their prompts; anything "
+        + "left out is asked for. Options the chosen mode doesn't use are "
+        + "ignored with a warning.",
     )
-    parser.add_argument("--mode", choices=["play", "watch"])
+    parser.add_argument("--mode", choices=["play", "watch", "compare"])
     parser.add_argument(
         "--color",
         choices=["auto", "always", "never"],
@@ -131,12 +172,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     board.add_argument(
         "--max-stack", type=at_least(1), help="max mines per tile"
     )
-    board.add_argument("--seed", type=at_least(0), help="board seed")
+    board.add_argument(
+        "--seed",
+        type=at_least(0),
+        help="board seed (the first game's, when comparing)",
+    )
     board.add_argument("--radius", type=at_least(0), help="safe zone radius")
 
     watch = parser.add_argument_group("watch mode")
     watch.add_argument("--agent", choices=sorted(AGENTS))
-    watch.add_argument("--agent-seed", type=at_least(0))
+    watch.add_argument(
+        "--agent-seed",
+        type=at_least(0),
+        help="agent seed (the first game's, when comparing)",
+    )
     pacing = watch.add_mutually_exclusive_group()
     pacing.add_argument(
         "--delay",
@@ -148,9 +197,104 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--step", action="store_true", help="press Enter between steps"
     )
 
+    compare = parser.add_argument_group("compare mode")
+    compare.add_argument(
+        "--agents",
+        nargs="+",
+        choices=[*sorted(AGENTS), "all"],
+        metavar="NAME",
+        help=f"{MIN_COMPARED} or more different agents to compare, or 'all' "
+        + f"(choices: {', '.join(sorted(AGENTS))})",
+    )
+    compare.add_argument(
+        "--games", type=at_least(1), help="games for each agent to play"
+    )
+    compare.add_argument(
+        "--show-boards",
+        action=argparse.BooleanOptionalAction,
+        help="show every agent's final board after each game",
+    )
+    saving = compare.add_mutually_exclusive_group()
+    saving.add_argument(
+        "--csv",
+        metavar="PATH",
+        help="save every game to PATH and each agent's summary to "
+        + "PATH_summary.csv (a number is added to the names instead of "
+        + "replacing files)",
+    )
+    saving.add_argument(
+        "--no-csv", action="store_true", help="don't save the results"
+    )
+
     args = parser.parse_args(argv)
+    if args.agents is not None:
+        args.agents = parse_agent_names(args.agents)
+        if args.agents is None:
+            parser.error(
+                f"--agents needs at least {MIN_COMPARED} different agents"
+            )
     check_presets(parser, args)
     return args
+
+
+def parse_agent_names(names: Sequence[str]) -> list[str] | None:
+    """Turn agent names into a list of different registry names.
+
+    Args:
+        names (Sequence[str]): Registry names, or "all" for every agent.
+        Duplicates are dropped.
+
+    Returns:
+        list[str] | None: The names in order, or None if there are fewer
+            than `MIN_COMPARED` different agents.
+    """
+    if "all" in names:
+        return list(AGENTS)
+    unique = list(dict.fromkeys(names))
+    if len(unique) < MIN_COMPARED:
+        return None
+    return unique
+
+
+def warn_unused(args: argparse.Namespace, mode: str) -> None:
+    """Print a warning for each given option that the mode ignores.
+
+    Args:
+        args (argparse.Namespace): The command line options.
+        mode (str): "play", "watch", or "compare".
+    """
+    unused = [
+        flag
+        for dest, (flag, modes) in MODE_OPTIONS.items()
+        if is_given(args, dest)
+        and (
+            mode not in modes
+            # comparing only draws boards when showing them
+            or (
+                dest == "color"
+                and mode == "compare"
+                and args.show_boards is False
+            )
+        )
+    ]
+    if unused:
+        print(f"Warning: {mode} mode ignores {', '.join(unused)}.")
+
+
+def is_given(args: argparse.Namespace, dest: str) -> bool:
+    """Whether an option was given on the command line.
+
+    Args:
+        args (argparse.Namespace): The command line options.
+        dest (str): The option's destination.
+
+    Returns:
+        bool: True if the option differs from its default.
+    """
+    value = getattr(args, dest)
+    if dest == "color":
+        return bool(value != "auto")
+    return value is not None and value is not False
 
 
 def check_presets(
@@ -226,13 +370,15 @@ def use_color(choice: str) -> bool:
 
 
 def ask_mode() -> str:
-    """Ask whether to play, watch, or quit.
+    """Ask whether to play, watch, compare, or quit.
 
     Returns:
-        str: "play", "watch", or "quit".
+        str: "play", "watch", "compare", or "quit".
     """
-    choice = ask_choice("Play or watch? [p/w, q to quit] ", ["p", "w", "q"])
-    return {"p": "play", "w": "watch", "q": "quit"}[choice]
+    choice = ask_choice(
+        "Play, watch, or compare? [p/w/c, q to quit] ", ["p", "w", "c", "q"]
+    )
+    return {"p": "play", "w": "watch", "c": "compare", "q": "quit"}[choice]
 
 
 def ask_setup(args: argparse.Namespace) -> Game:
@@ -380,9 +526,7 @@ def apply_command(game: Game, line: str) -> str | None:
     return COMMAND_ERROR
 
 
-def watch(
-    game: Game, args: argparse.Namespace, *, color: bool = False
-) -> bool:
+def watch(game: Game, args: argparse.Namespace, *, color: bool = False) -> bool:
     """Have an agent play a game, printing each of its steps.
 
     The viewer can stop the game partway through: with `a` (start a new game)
@@ -523,8 +667,312 @@ def print_summary(record: GameRecord) -> None:
         f"Guesses: {record.guesses}",
         sep="\n",
     )
+    if record.nodes is not None:
+        print(f"Search nodes: {record.nodes:,}")
+    if record.backtracks is not None:
+        print(f"Backtracks: {record.backtracks:,}")
     if record.status == GameStatus.LOST:
         print(f"\n{MINE_KEY}")
+
+
+def compare(
+    game: Game, args: argparse.Namespace, *, color: bool = False
+) -> bool:
+    """Have several agents play the same boards, then compare their results.
+
+    Game `i` uses board seed `game.seed + i` and agent seed `agent_seed + i`.
+    Ctrl-C stops the comparison early and shows the results so far.
+
+    Args:
+        game (Game): A game with the rules, first seed, and safe zone radius.
+        args (argparse.Namespace): The command line options.
+        color (bool, optional): Whether to color the boards, if shown.
+        Defaults to False.
+
+    Returns:
+        bool: False if the viewer quit, True otherwise.
+    """
+    names = args.agents or ask_agent_names()
+    games = preset_or_ask(args.games, "Games: ", lambda x: x > 0)
+    agent_seed = preset_or_ask(
+        args.agent_seed, "First agent seed: ", lambda x: x >= 0
+    )
+    show_boards = args.show_boards
+    if show_boards is None:
+        show_boards = ask_yes_no("Show each game's boards? [y/N] ")
+
+    records: dict[str, list[GameRecord]] = {name: [] for name in names}
+    boards: list[list[str]] = []
+    played = 0
+
+    def collect_board(finished: Game, record: GameRecord) -> None:
+        """Keep the agent's final board, titled with how it went."""
+        title = (
+            f"{record.agent_name}: {record.status.name.lower()}, "
+            + f"{record.safe_cells_revealed}/{record.total_safe_cells}, "
+            + f"{record.guesses} guess{'' if record.guesses == 1 else 'es'}"
+        )
+        boards.append([title, *finished.format(color=color).splitlines()])
+
+    print(f"\nComparing {', '.join(names)} on {games} games (Ctrl-C to stop)")
+    if show_boards:
+        print(f"\n{MINE_KEY}")
+    try:
+        for board_records in compare_agents(
+            game.rules,
+            [AGENTS[name] for name in names],
+            games,
+            game.seed,
+            agent_seed,
+            game.safe_zone_radius,
+            on_game=collect_board if show_boards else None,
+        ):
+            for name, record in zip(names, board_records, strict=True):
+                records[name].append(record)
+            played += 1
+            if show_boards:
+                print(
+                    f"\nGame {played}/{games} (board seed "
+                    + f"{game.seed + played - 1}, agent seed "
+                    + f"{agent_seed + played - 1})\n"
+                )
+                print(tile_blocks(boards))
+                boards.clear()
+            else:
+                print(f"\rPlayed {played}/{games} games", end="", flush=True)
+        if not show_boards:
+            print()
+    except KeyboardInterrupt:
+        print(f"\nComparison stopped after {played}/{games} games.")
+
+    if played == 0:
+        print("No games finished, so there's nothing to compare.")
+    else:
+        print(
+            f"\n{game.rules.width}x{game.rules.height}, "
+            + f"{game.rules.total_mines} mines, "
+            + f"max {game.rules.max_mines_per_tile} per tile, "
+            + f"radius {game.safe_zone_radius}, "
+            + f"board seeds {game.seed}-{game.seed + played - 1}, "
+            + f"agent seeds {agent_seed}-{agent_seed + played - 1}"
+        )
+        summaries = [summarize(records[name]) for name in names]
+        print_comparison(summaries)
+        save_comparison(
+            args,
+            game,
+            list(zip(*(records[name] for name in names), strict=True)),
+            summaries,
+        )
+    return ask_play_again()
+
+
+def save_comparison(
+    args: argparse.Namespace,
+    game: Game,
+    boards: Sequence[Sequence[GameRecord]],
+    summaries: Sequence[AgentSummary],
+) -> None:
+    """Save the comparison as CSV, if asked to.
+
+    Uses `--csv`, skips with `--no-csv`, and asks for a path otherwise (blank
+    to skip). A prompted path that can't be written is asked for again.
+
+    Args:
+        args (argparse.Namespace): The command line options.
+        game (Game): The game with the rules and safe zone radius used.
+        boards (Sequence[Sequence[GameRecord]]): The records for each board.
+        summaries (Sequence[AgentSummary]): Each agent's summary.
+    """
+    if args.no_csv:
+        return
+    while True:
+        if args.csv is not None:
+            text = args.csv
+        else:
+            text = input("\nSave results as CSV (file path, blank to skip): ")
+        if not text.strip():
+            return
+
+        records_path, summary_path = csv_paths(Path(text.strip()))
+        try:
+            write_records_csv(
+                records_path, boards, game.rules, game.safe_zone_radius
+            )
+            write_summary_csv(summary_path, summaries)
+        except OSError as e:
+            print(f"Couldn't save the results: {e}")
+            if args.csv is not None:
+                return  # a preset path won't change, so don't loop
+            continue
+
+        print(f"Saved every game to {records_path}")
+        print(f"Saved the summary to {summary_path}")
+        return
+
+
+def csv_paths(path: Path) -> tuple[Path, Path]:
+    """Choose the records and summary paths for a CSV path, replacing nothing.
+
+    The summary goes next to the records, with `_summary` added to the name.
+    If either file exists, `-2`, `-3`, ... is added to both names until
+    neither does. A path without a suffix gets `.csv`.
+
+    Args:
+        path (Path): The path asked for.
+
+    Returns:
+        tuple[Path, Path]: The records and summary paths.
+    """
+    suffix = path.suffix or ".csv"
+    stem = path.with_suffix("") if path.suffix else path
+    number = 1
+    while True:
+        tag = "" if number == 1 else f"-{number}"
+        records = stem.with_name(f"{stem.name}{tag}{suffix}")
+        summary = stem.with_name(f"{stem.name}{tag}_summary{suffix}")
+        if not records.exists() and not summary.exists():
+            return records, summary
+        number += 1
+
+
+def tile_blocks(blocks: Sequence[Sequence[str]]) -> str:
+    """Lay out blocks of lines in a grid that fits the terminal.
+
+    As many blocks go in a row as fit, except that 4 blocks that don't all fit
+    go 2 by 2 rather than 3 and 1.
+
+    Args:
+        blocks (Sequence[Sequence[str]]): The blocks, each a list of lines
+            that may contain ANSI style escapes.
+
+    Returns:
+        str: The grid.
+    """
+    if not blocks:
+        return ""
+    width = max(visible_width(line) for block in blocks for line in block)
+    terminal = shutil.get_terminal_size().columns
+    fit = max(1, (terminal + BOARD_GAP) // (width + BOARD_GAP))
+    per_row = min(fit, len(blocks))
+    if len(blocks) == 4 and per_row == 3:
+        per_row = 2
+
+    rows = []
+    for start in range(0, len(blocks), per_row):
+        group = blocks[start : start + per_row]
+        height = max(len(block) for block in group)
+        for i in range(height):
+            cells = [block[i] if i < len(block) else "" for block in group]
+            padded = [
+                cell + " " * (width - visible_width(cell)) for cell in cells
+            ]
+            rows.append((" " * BOARD_GAP).join(padded).rstrip())
+        rows.append("")
+    return "\n".join(rows[:-1])
+
+
+def ask_agent_names() -> list[str]:
+    """Block the current thread until enough different agents are chosen.
+
+    Returns:
+        list[str]: The chosen registry names, in the order given.
+    """
+    names = sorted(AGENTS)
+    print("Agents:", ", ".join(names))
+    prompt = f"Agents to compare ({MIN_COMPARED}+, space-separated, or 'all'): "
+    while True:
+        chosen = input(prompt).lower().replace(",", " ").split()
+        if all(name in AGENTS or name == "all" for name in chosen):
+            parsed = parse_agent_names(chosen)
+            if parsed is not None:
+                return parsed
+        print(PARSE_ERROR)
+
+
+MetricSpec = tuple[
+    str, str, Callable[[AgentSummary], Stat | None], Callable[[float], str]
+]
+"""A compared metric's title, best kind, stat getter, and value formatter."""
+
+METRICS: list[MetricSpec] = [
+    ("Safe cells cleared", "max", lambda s: s.cleared, lambda v: f"{v:.1%}"),
+    ("Guesses per game", "min", lambda s: s.guesses, lambda v: f"{v:.2f}"),
+    ("Reveals per game", "", lambda s: s.reveals, lambda v: f"{v:.2f}"),
+    (
+        "Time per game",
+        "min",
+        lambda s: s.time_per_game,
+        lambda v: f"{v * 1000:.2f}ms",
+    ),
+    (
+        "Time per reveal",
+        "min",
+        lambda s: s.time_per_reveal,
+        lambda v: f"{v * 1000:.3f}ms",
+    ),
+    ("Search nodes per game", "min", lambda s: s.nodes, lambda v: f"{v:,.1f}"),
+    (
+        "Backtracks per game",
+        "min",
+        lambda s: s.backtracks,
+        lambda v: f"{v:,.1f}",
+    ),
+]
+"""The metrics shown when comparing agents, after the wins."""
+
+
+def print_comparison(summaries: Sequence[AgentSummary]) -> None:
+    """Print a table of each agent's results for each metric.
+
+    Args:
+        summaries (Sequence[AgentSummary]): The summaries, one per agent.
+    """
+    name_width = max(len("agent"), *(len(s.agent_name) for s in summaries))
+
+    def row(name: str, *values: str) -> str:
+        """Format a row: the name left-aligned, the values right-aligned."""
+        return (
+            "  "
+            + name.ljust(name_width)
+            + "".join(value.rjust(12) for value in values)
+        )
+
+    print("\nWins")
+    print(row("agent", "wins", "rate", "aborted"))
+    for s in summaries:
+        print(
+            row(
+                s.agent_name,
+                f"{s.wins}/{s.games}",
+                f"{s.win_rate:.1%}",
+                str(s.aborted),
+            )
+        )
+
+    for title, best_kind, get_stat, fmt in METRICS:
+        print(f"\n{title}")
+        best_header = f"best ({best_kind})" if best_kind else "best"
+        print(row("agent", "mean", "median", best_header))
+        for s in summaries:
+            stat = get_stat(s)
+            if stat is None:
+                print(row(s.agent_name, "-", "-", "-"))
+                continue
+            best = "-" if stat.best is None else fmt(stat.best)
+            print(row(s.agent_name, fmt(stat.mean), fmt(stat.median), best))
+
+
+def ask_yes_no(prompt: str) -> bool:
+    """Ask a yes or no question, where blank means no.
+
+    Args:
+        prompt (str): The question.
+
+    Returns:
+        bool: True for yes, False otherwise.
+    """
+    return input(prompt).strip().lower() in ("y", "yes")
 
 
 def ask_play_again() -> bool:

@@ -1,6 +1,7 @@
 """ANSI color support for rendering boards in a terminal."""
 
 import os
+import re
 import sys
 from typing import TextIO
 
@@ -10,7 +11,11 @@ __all__ = [
     "clue_style",
     "stylize",
     "supports_color",
+    "visible_width",
 ]
+
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+"""Matches the SGR escapes `stylize` adds."""
 
 CLUE_COLORS = (
     33,  # 1 blue
@@ -56,6 +61,18 @@ def clue_style(clue: int) -> str:
     color = f"38;5;{CLUE_COLORS[index]}"
     extra = LAP_STYLES[min(lap, len(LAP_STYLES) - 1)]
     return f"{extra};{color}" if extra else color
+
+
+def visible_width(text: str) -> int:
+    """Get the width of text on screen, ignoring ANSI style escapes.
+
+    Args:
+        text (str): The text, possibly styled.
+
+    Returns:
+        int: The number of visible characters.
+    """
+    return len(_ANSI_ESCAPE.sub("", text))
 
 
 def stylize(text: str, style: str) -> str:
