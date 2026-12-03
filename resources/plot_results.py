@@ -33,6 +33,7 @@ import matplotlib
 matplotlib.use("Agg")  # write files only, no window
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 
 AGENT_ORDER = ("random", "rule_based", "csp", "probabilistic")
 """Legend order, weakest to strongest. Unknown agents go after these."""
@@ -461,8 +462,7 @@ def plot(
     draw(ax, metric, stats, xs, labels, agents, x)
     fig.suptitle(metric.title, fontsize=13, color=theme.accent)
     ax.set_title(subtitle, fontsize=9.5)
-    ax.legend()
-    fig.tight_layout()
+    bottom_legend(fig, ax)
     fig.savefig(path, dpi=dpi)
     plt.close(fig)
 
@@ -486,11 +486,24 @@ def plot_overview(
         ax.set_title(metric.title, fontsize=12, color=theme.accent)
     for ax in axes[:-1]:
         ax.set_xlabel("")
-    axes[0].legend()
     fig.suptitle(subtitle, fontsize=11)
-    fig.tight_layout()
+    bottom_legend(fig, axes[-1])
     fig.savefig(path, dpi=dpi)
     plt.close(fig)
+
+
+def bottom_legend(fig: Figure, ax: Axes) -> None:
+    """Lay out the figure with the legend in one row under the charts, where
+    it can't cover any data."""
+    handles, names = ax.get_legend_handles_labels()
+    fig.legend(
+        handles,
+        names,
+        loc="lower center",
+        ncol=len(names),
+        frameon=False,
+    )
+    fig.tight_layout(rect=(0, 0.06 * 4.8 / fig.get_figheight(), 1, 1))
 
 
 def draw(
@@ -505,6 +518,7 @@ def draw(
     """Draw one metric: lines over a numeric x, or grouped bars per board."""
     shown = [a for a in agents if any(stats.get((v, a)) for v in xs)]
 
+    marks: list[tuple[float, float, str, str]] = []
     if x == "board":
         width = 0.8 / max(len(shown), 1)
         for i, agent in enumerate(shown):
@@ -525,6 +539,11 @@ def draw(
                 linewidth=1.5,
                 error_kw={"ecolor": edge, "elinewidth": 1.2},
             )
+            marks += [
+                (pos, p[0] + p[1], edge, value_label(p[0], metric))
+                for pos, p in zip(positions, points, strict=True)
+                if p is not None
+            ]
         ax.set_xticks(range(len(xs)), xs)
         ax.set_xlabel("Board")
     else:
@@ -548,6 +567,11 @@ def draw(
                 capsize=3,
                 label=agent,
             )
+            marks += [
+                (v, stat[0], edge, value_label(stat[0], metric))
+                for v, stat in line
+                if stat[0] != 0  # zeros sit on the axis; skip the clutter
+            ]
         ax.set_xticks([float(v) for v in xs], labels)
         ax.set_xlabel({"max_stack": "Max mines per tile (k)"}.get(x, x))
 
@@ -558,6 +582,89 @@ def draw(
     ax.set_ylabel(metric.ylabel)
     ax.grid(True, which="major", axis="y")
     ax.set_axisbelow(True)
+    if x == "board":
+        label_bars(ax, marks)
+    else:
+        label_lines(ax, marks)
+
+
+LABEL_SIZE = 7.5
+"""Font size of the value labels, in points."""
+
+
+def value_label(value: float, metric: Metric) -> str:
+    """A short label for a plotted value."""
+    if metric.scale == 100:  # a percentage
+        return f"{value:.0f}%" if value >= 10 else f"{value:.1f}%"
+    for limit, suffix in ((1e6, "M"), (1e3, "k")):
+        if value >= limit:
+            return f"{value / limit:.3g}{suffix}"
+    if value >= 100:
+        return f"{value:.0f}"
+    return f"{value:.1f}" if value >= 10 else f"{value:.2f}"
+
+
+def label_bars(ax: Axes, marks: list[tuple[float, float, str, str]]) -> None:
+    """Label each bar just above its error bar."""
+    for x, top, color, text in marks:
+        ax.annotate(
+            text,
+            (x, top),
+            xytext=(0, 2),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            color=color,
+            fontsize=LABEL_SIZE,
+        )
+
+
+def label_lines(ax: Axes, marks: list[tuple[float, float, str, str]]) -> None:
+    """Label each point beside its marker, nudging apart labels that would
+    overlap where lines run close together."""
+    if not marks:
+        return
+    ax.get_ylim()  # settle the axis limits before measuring
+    points_per_pixel = 72 / ax.figure.dpi
+    gap = LABEL_SIZE * 1.3
+    last = max(x for x, _, _, _ in marks)
+    background = theme.rc.get("axes.facecolor", "white")
+
+    by_x: dict[float, list[tuple[float, float, str, str]]] = defaultdict(list)
+    for mark in marks:
+        by_x[mark[0]].append(mark)
+    for x, group in by_x.items():
+        heights = [
+            ax.transData.transform((x, y))[1] * points_per_pixel
+            for _, y, _, _ in group
+        ]
+        order = sorted(range(len(group)), key=lambda i: heights[i])
+        placed = [heights[i] for i in order]
+        for i in range(1, len(placed)):
+            placed[i] = max(placed[i], placed[i - 1] + gap)
+        shift = fmean(
+            p - heights[i] for p, i in zip(placed, order, strict=True)
+        )
+        # labels right of the point, except at the last x (left, to stay inside)
+        dx, ha = (-9, "right") if x == last else (9, "left")
+        for i, height in zip(order, placed, strict=True):
+            _, y, color, text = group[i]
+            ax.annotate(
+                text,
+                (x, y),
+                xytext=(dx, height - shift - heights[i]),
+                textcoords="offset points",
+                ha=ha,
+                va="center",
+                color=color,
+                fontsize=LABEL_SIZE,
+                bbox={
+                    "boxstyle": "round,pad=0.15",
+                    "facecolor": background,
+                    "edgecolor": "none",
+                    "alpha": 0.8,
+                },
+            )
 
 
 def write_aggregate(path: Path, rows: list[dict[str, object]], x: str) -> None:
