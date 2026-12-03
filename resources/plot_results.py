@@ -26,17 +26,88 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import fmean, stdev
+from typing import Any
 
 import matplotlib
 
 matplotlib.use("Agg")  # write files only, no window
 import matplotlib.pyplot as plt
+from matplotlib.axes import Axes
 
 AGENT_ORDER = ("random", "rule_based", "csp", "probabilistic")
 """Legend order, weakest to strongest. Unknown agents go after these."""
 
 RULE_COLUMNS = ("width", "height", "mines", "max_stack", "radius")
 """The columns that describe a board setup."""
+
+
+@dataclass(frozen=True)
+class Theme:
+    """How the charts look."""
+
+    rc: dict[str, Any]
+    """matplotlib settings applied before drawing."""
+    agents: dict[str, tuple[str, str]]
+    """Each agent's (line and edge, fill) colors, so it looks the same on
+    every chart."""
+    fallback: tuple[str, str]
+    """Colors for agents missing from `agents`."""
+    accent: str
+    """Color for chart titles (the metric's name)."""
+
+
+_BG = "#010101"
+_FG = "#efefef"
+_MUTED = "#8a8a8a"
+
+THEMES = {
+    # the presentation palette: each theme color as (primary, dark secondary)
+    "presentation": Theme(
+        rc={
+            "figure.facecolor": _BG,
+            "axes.facecolor": _BG,
+            "savefig.facecolor": _BG,
+            "axes.edgecolor": _MUTED,
+            "axes.labelcolor": _FG,
+            "text.color": _FG,
+            "xtick.color": _FG,
+            "ytick.color": _FG,
+            "grid.color": "#263345",
+            "grid.alpha": 1.0,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "legend.facecolor": _BG,
+            "legend.edgecolor": "#263345",
+            "legend.framealpha": 1.0,
+            "errorbar.capsize": 3,
+            "lines.linewidth": 2,
+        },
+        agents={
+            "random": (_MUTED, "#2a2a2a"),
+            "rule_based": ("#FFB570", "#573D25"),
+            "csp": ("#97D077", "#384D2B"),
+            "probabilistic": ("#7EA6E0", "#263345"),
+        },
+        fallback=(_FG, "#333333"),
+        accent="#FFD966",
+    ),
+    # matplotlib's own look
+    "default": Theme(
+        rc={},
+        agents={
+            "random": ("tab:blue", "tab:blue"),
+            "rule_based": ("tab:orange", "tab:orange"),
+            "csp": ("tab:green", "tab:green"),
+            "probabilistic": ("tab:red", "tab:red"),
+        },
+        fallback=("tab:gray", "tab:gray"),
+        accent="black",
+    ),
+}
+"""The themes `--theme` can pick."""
+
+theme = THEMES["presentation"]
+"""The theme in use, set from `--theme`."""
 
 
 @dataclass(frozen=True)
@@ -113,7 +184,10 @@ EXPERIMENTS = {"difficulty": "board", "stack_scaled": "max_stack"}
 
 
 def main() -> None:
+    global theme
     args = parse_args()
+    theme = THEMES[args.theme]
+    plt.style.use(theme.rc)
     for experiment in args.experiments:
         folder = args.results / experiment
         if not folder.is_dir():
@@ -148,6 +222,13 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--dpi", type=int, default=200, help="image resolution (default: 200)"
+    )
+    parser.add_argument(
+        "--theme",
+        choices=THEMES,
+        default="presentation",
+        help="chart colors: the dark presentation palette, or matplotlib's "
+        + "default look (default: presentation)",
     )
     args = parser.parse_args()
     unknown = [e for e in args.experiments if e not in EXPERIMENTS]
@@ -335,7 +416,8 @@ def plot(
     """Save one metric's chart."""
     fig, ax = plt.subplots(figsize=(8, 4.8))
     draw(ax, metric, stats, xs, labels, agents, x)
-    ax.set_title(f"{metric.title}\n{subtitle}", fontsize=11)
+    fig.suptitle(metric.title, fontsize=13, color=theme.accent)
+    ax.set_title(subtitle, fontsize=9.5)
     ax.legend()
     fig.tight_layout()
     fig.savefig(path, dpi=dpi)
@@ -358,7 +440,7 @@ def plot_overview(
     )
     for ax, (metric, stats) in zip(axes, panels, strict=True):
         draw(ax, metric, stats, xs, labels, agents, x)
-        ax.set_title(metric.title, fontsize=11)
+        ax.set_title(metric.title, fontsize=12, color=theme.accent)
     for ax in axes[:-1]:
         ax.set_xlabel("")
     axes[0].legend()
@@ -369,7 +451,7 @@ def plot_overview(
 
 
 def draw(
-    ax: plt.Axes,
+    ax: Axes,
     metric: Metric,
     stats: Stats,
     xs: list[str],
@@ -383,6 +465,7 @@ def draw(
     if x == "board":
         width = 0.8 / max(len(shown), 1)
         for i, agent in enumerate(shown):
+            edge, fill = theme.agents.get(agent, theme.fallback)
             points = [stats.get((v, agent)) for v in xs]
             positions = [
                 j + (i - (len(shown) - 1) / 2) * width for j in range(len(xs))
@@ -390,15 +473,20 @@ def draw(
             ax.bar(
                 positions,
                 [p[0] if p else 0 for p in points],
-                width,
+                width * 0.9,
                 yerr=[p[1] if p else 0 for p in points],
                 capsize=3,
                 label=agent,
+                color=fill,
+                edgecolor=edge,
+                linewidth=1.5,
+                error_kw={"ecolor": edge, "elinewidth": 1.2},
             )
         ax.set_xticks(range(len(xs)), xs)
         ax.set_xlabel("Board")
     else:
         for agent in shown:
+            edge, fill = theme.agents.get(agent, theme.fallback)
             line = [
                 (float(v), stat)
                 for v in xs
@@ -409,6 +497,11 @@ def draw(
                 [stat[0] for _, stat in line],
                 yerr=[stat[1] for _, stat in line],
                 marker="o",
+                markersize=7,
+                markerfacecolor=fill,
+                markeredgecolor=edge,
+                markeredgewidth=1.5,
+                color=edge,
                 capsize=3,
                 label=agent,
             )
@@ -420,7 +513,8 @@ def draw(
     elif metric.scale == 100:
         ax.set_ylim(0, 105)
     ax.set_ylabel(metric.ylabel)
-    ax.grid(True, which="major", axis="y", alpha=0.3)
+    ax.grid(True, which="major", axis="y")
+    ax.set_axisbelow(True)
 
 
 def write_aggregate(path: Path, rows: list[dict[str, object]], x: str) -> None:

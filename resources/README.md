@@ -63,3 +63,5 @@ python resources/plot_results.py stack_scaled      # just one
 - `aggregate.csv`: every plotted mean and its standard error
 
 Error bars show one standard error. Each title names the number of games per point and the board settings shared by every point. `--results` and `--out` change the folders, and `--dpi` sets the resolution (default 200).
+
+Charts use the dark presentation palette by default, with a fixed color for each agent: probabilistic blue, csp green, rule_based orange, random gray. `--theme default` uses matplotlib's light default look instead.
