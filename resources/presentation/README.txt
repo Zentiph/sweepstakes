@@ -1,0 +1,1 @@
+I can't export Google Slides with the videos intact since they're from my Google Drive, so they are together in this folder instead.
